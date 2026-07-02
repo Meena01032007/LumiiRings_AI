@@ -1,0 +1,14 @@
+export const APP_CONFIG = {
+  API_BASE_URL: 'http://10.71.80.24:4000/api/v1',
+  // Must match JWT_SECRET in backend/.env
+  INTERNAL_API_KEY: '020458020458',
+  RISK_THRESHOLDS: {
+    HIGH: 0.75,
+    MEDIUM: 0.45,
+  },
+  MONITORING: {
+    INFERENCE_INTERVAL_MS: 8000,
+    LOCATION_INTERVAL_MS: 7000,
+    SENSOR_INTERVAL_MS: 1000,
+  },
+};

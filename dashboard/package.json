@@ -1,0 +1,8 @@
+{
+  "name": "safety-dashboard",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "echo \"Use your preferred web stack (Next.js/Vite). Scaffold ready in dashboard/src\""
+  }
+}
