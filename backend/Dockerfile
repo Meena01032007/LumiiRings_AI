@@ -1,7 +1,7 @@
 # Multi-stage Dockerfile for LumiiRing Node.js Backend
 
 # Stage 1: Install production dependencies
-FROM node:20-alpine AS deps
+FROM node:22-alpine AS deps
 RUN apk add --no-cache libc6-compat
 WORKDIR /app
 
@@ -9,8 +9,8 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 
 # Stage 2: Production runner stage
-FROM node:20-alpine AS runner
-RUN apk add --no-cache libc6-compat ffmpeg
+FROM node:22-alpine AS runner
+RUN apk add --no-cache libc6-compat
 
 WORKDIR /app
 
