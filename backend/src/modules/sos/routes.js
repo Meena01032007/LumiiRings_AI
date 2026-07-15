@@ -127,7 +127,7 @@ const stopSchema = z.object({
   message: z.string().optional(),
 });
 
-router.post('/stop', async (req, res, next) => {
+router.post(['/stop', '/end'], async (req, res, next) => {
   try {
     const payload = validate(stopSchema, req.body);
     const session = liveTrackingStore.getSession(payload.alert_id);
@@ -149,4 +149,32 @@ router.post('/stop', async (req, res, next) => {
   }
 });
 
+const sendTelegramSchema = z.object({
+  alert_id: z.string().uuid().optional(),
+  user_id: z.string().uuid().optional(),
+  event_type: z.enum(['STARTED', 'UPDATE', 'ENDED']).optional().default('STARTED'),
+  trigger_source: z.enum(['MANUAL', 'AUTOMATIC']).optional().default('MANUAL'),
+  chunk_number: z.number().optional(),
+  audio_url: z.string().optional(),
+  message: z.string().optional(),
+  latitude: z.number().optional(),
+  longitude: z.number().optional(),
+});
+
+router.post('/send-telegram', async (req, res, next) => {
+  try {
+    const payload = validate(sendTelegramSchema, req.body);
+    const tracking_url = payload.alert_id ? getTrackingUrl(req, payload.alert_id) : undefined;
+    const result = await sendSosTelegramAlert({
+      ...payload,
+      tracking_url: req.body.tracking_url || tracking_url,
+      created_at: req.body.created_at || req.body.timestamp || new Date().toISOString(),
+    });
+    return ok(req, res, result);
+  } catch (err) {
+    return next(err);
+  }
+});
+
 export default router;
+

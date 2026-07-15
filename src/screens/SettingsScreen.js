@@ -14,6 +14,7 @@ import { useAuth } from "../context/AuthContext";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { sensorEngine } from "../services/sensorEngine";
 import { SENSOR_CONFIG } from "../config/sensorConfig";
+import { Alert } from "react-native";
 
 const SETTINGS_KEY = "@lumiiring_auto_sos_settings";
 

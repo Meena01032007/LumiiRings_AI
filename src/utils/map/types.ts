@@ -1,6 +1,10 @@
 export interface Coordinates {
   latitude: number;
   longitude: number;
+  accuracy?: number;
+  heading?: number;
+  altitude?: number;
+  speed?: number;
 }
 
 export interface MapRegion extends Coordinates {

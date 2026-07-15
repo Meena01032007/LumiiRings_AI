@@ -9,7 +9,31 @@ export default ({ config }) => {
     ...config,
 
     plugins: [
+      "expo-asset",
+
+      [
+        "expo-splash-screen",
+        {
+          image: "./assets/splash_icon.png",
+          imageWidth: 300,
+          resizeMode: "cover",
+          backgroundColor: "#ffffff"
+        }
+      ],
+
+      "expo-video",
+
+      [
+        "expo-location",
+        {
+          locationAlwaysAndWhenInUsePermission:
+            "Allow Lumiiring to use your location for background SOS tracking.",
+          isAndroidBackgroundLocationEnabled: true
+        }
+      ],
+
       "expo-audio",
+
       [
         "expo-notifications",
         {

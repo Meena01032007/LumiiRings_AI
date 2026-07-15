@@ -1,1 +1,17 @@
-node_modules
+# Dependencies
+node_modules/
+
+# Expo
+.expo/
+
+# Build files
+dist/
+build/
+
+# Environment variables
+.env
+.env.local
+
+# OS files
+.DS_Store
+Thumbs.db

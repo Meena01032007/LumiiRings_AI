@@ -3,6 +3,7 @@ import Constants from 'expo-constants';
 import { secureGetItem } from './security/secureStorage';
 
 let resolvedBaseUrlCache = null;
+let lastConfiguredBaseUrl = null;
 let currentUserId = null; // Set this after login
 
 /** Call this right after OTP verification to attach userId to all backend requests */
@@ -10,32 +11,74 @@ export function setApiClientUserId(userId) {
   currentUserId = userId;
 }
 
-function resolveBaseUrl() {
-  if (resolvedBaseUrlCache) return resolvedBaseUrlCache;
+function getMetroHostUri() {
+  return (
+    Constants.expoConfig?.hostUri ||
+    Constants.manifest2?.extra?.expoClient?.hostUri ||
+    Constants.manifest?.hostUri ||
+    Constants.manifest?.debuggerHost ||
+    Constants.manifest2?.extra?.expoGo?.debuggerHost ||
+    Constants.expoGoConfig?.debuggerHost ||
+    Constants.expoConfig?.extra?.hostUri ||
+    (Constants.experienceUrl ? Constants.experienceUrl.replace(/^exp:\/\//i, '').split('/')[0] : null) ||
+    null
+  );
+}
 
+let lastHealthVerifiedTime = 0;
+let isDiscoveringInProgress = false;
+
+function getCandidateLanHosts() {
+  const hosts = new Set();
+
+  // Priority 1: Metro Host URI (Active LAN connection between Expo app and PC)
+  const hostUri = getMetroHostUri();
+  if (hostUri) {
+    const host = hostUri.split(':')[0];
+    if (host && host !== 'localhost' && host !== '127.0.0.1') {
+      hosts.add(host);
+    }
+  }
+
+  // Priority 2: EXPO_PUBLIC_API_URL configured host from .env
   const configuredBaseUrl = APP_CONFIG.API_BASE_URL;
-  const isLocalhost =
-    configuredBaseUrl.includes('localhost') || configuredBaseUrl.includes('127.0.0.1');
-
-  if (!isLocalhost) {
-    resolvedBaseUrlCache = configuredBaseUrl;
-    return resolvedBaseUrlCache;
+  const match = configuredBaseUrl.match(/^http:\/\/([^:]+):4000/i);
+  if (match && match[1] && match[1] !== 'localhost' && match[1] !== '127.0.0.1') {
+    hosts.add(match[1]);
   }
 
-  const hostUri =
-    Constants.expoConfig?.hostUri ??
-    Constants.manifest2?.extra?.expoClient?.hostUri ??
-    null;
+  // Priority 3: Android emulator loopback alias
+  hosts.add('10.0.2.2');
 
-  if (!hostUri) {
-    resolvedBaseUrlCache = configuredBaseUrl;
+  // Priority 4: Localhost / loopback (iOS simulator or local web)
+  hosts.add('localhost');
+  hosts.add('127.0.0.1');
+
+  return Array.from(hosts);
+}
+
+function resolveBaseUrl() {
+  const configuredBaseUrl = APP_CONFIG.API_BASE_URL;
+  if (resolvedBaseUrlCache) {
     return resolvedBaseUrlCache;
   }
+  lastConfiguredBaseUrl = configuredBaseUrl;
 
-  const host = hostUri.split(':')[0];
-  resolvedBaseUrlCache = configuredBaseUrl
-    .replace('localhost', host)
-    .replace('127.0.0.1', host);
+  const hostUri = getMetroHostUri();
+  const isLocalOrLan =
+    configuredBaseUrl.includes('localhost') ||
+    configuredBaseUrl.includes('127.0.0.1') ||
+    /^http:\/\/(?:10|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d+\.\d+:4000/i.test(configuredBaseUrl);
+
+  if (isLocalOrLan && hostUri) {
+    const host = hostUri.split(':')[0];
+    if (host && host !== 'localhost' && host !== '127.0.0.1') {
+      resolvedBaseUrlCache = `http://${host}:4000/api/v1`;
+      return resolvedBaseUrlCache;
+    }
+  }
+
+  resolvedBaseUrlCache = configuredBaseUrl;
   return resolvedBaseUrlCache;
 }
 
@@ -44,12 +87,128 @@ function resolveBackendOrigin() {
   return baseUrl.replace(/\/api\/v1\/?$/, '');
 }
 
+async function discoverAndVerifyActiveLanIp() {
+  if (isDiscoveringInProgress && resolvedBaseUrlCache) {
+    return resolvedBaseUrlCache;
+  }
+  isDiscoveringInProgress = true;
+
+  const candidateHosts = getCandidateLanHosts();
+  const activeMetroUri = getMetroHostUri() || 'Not available';
+
+  console.log('\n==========================================================');
+  console.log('[API Network Audit] ACTIVE LAN IP DISCOVERY & HEALTH PROBE');
+  console.log('==========================================================');
+  console.log(`• Active Network Interfaces (Candidates): [${candidateHosts.join(', ')}]`);
+  console.log(`• Metro Host Detection Address          : ${activeMetroUri}`);
+  console.log(`• Backend Server Listen Address         : 0.0.0.0:4000 (LAN open)`);
+  console.log('----------------------------------------------------------');
+
+  let reachableHost = null;
+  let lastFailureReason = 'No candidate host responded on port 4000.';
+
+  for (const candidate of candidateHosts) {
+    const testOrigin = `http://${candidate}:4000`;
+    const healthUrl = `${testOrigin}/health`;
+    console.log(`[API Network Audit] Health-check request: GET ${healthUrl}`);
+
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 2500);
+      const res = await fetch(healthUrl, { signal: controller.signal });
+      clearTimeout(timeoutId);
+
+      const status = res.status;
+      console.log(`[API Network Audit] HTTP response: ${status} ${res.statusText}`);
+
+      if (res.ok) {
+        const data = await res.json().catch(() => ({ status: 'ok' }));
+        if (data && data.status === 'ok') {
+          console.log(`[API Network Audit] ✅ Host verified reachable: ${candidate}`);
+          reachableHost = candidate;
+          break;
+        }
+      } else {
+        lastFailureReason = `HTTP status ${status} returned from ${healthUrl}`;
+      }
+    } catch (err) {
+      const errMsg = err?.message || err?.name || String(err);
+      console.log(`[API Network Audit] Any fetch/network exception on ${candidate}: ${errMsg}`);
+      if (errMsg.includes('NoRouteToHostException')) {
+        lastFailureReason = `java.net.NoRouteToHostException: Host unreachable (${candidate}:4000). Device and PC are on different LAN subnets or Wi-Fi AP client isolation is enabled.`;
+      } else if (errMsg.includes('Connection refused') || errMsg.includes('ECONNREFUSED')) {
+        lastFailureReason = `Connection refused (${candidate}:4000). Backend node server is either stopped or blocked by Windows Firewall.`;
+      } else if (errMsg.includes('AbortError') || errMsg.includes('timeout')) {
+        lastFailureReason = `Connection timeout (${candidate}:4000). Check Wi-Fi adapter IP or Windows Defender Firewall rules for Node.js.`;
+      } else {
+        lastFailureReason = `fetch failed (${candidate}:4000): ${errMsg}`;
+      }
+    }
+  }
+
+  isDiscoveringInProgress = false;
+
+  if (reachableHost) {
+    const newBaseUrl = `http://${reachableHost}:4000/api/v1`;
+    console.log(`• Selected LAN IP                       : ${reachableHost}`);
+    console.log(`• Resolved API Base URL                 : ${newBaseUrl}`);
+    console.log('==========================================================\n');
+    resolvedBaseUrlCache = newBaseUrl;
+    lastHealthVerifiedTime = Date.now();
+    return newBaseUrl;
+  }
+
+  console.error(`• Exact reason if host resolution fails : ${lastFailureReason}`);
+  console.log('==========================================================\n');
+  throw new Error(
+    `Backend server is unreachable (` +
+      lastFailureReason +
+      `).\n\nPlease verify:\n1. Backend server is running (node src/index.js listening on 0.0.0.0:4000)\n2. Android phone and laptop are connected to the exact same Wi-Fi network\n3. Windows Firewall has an inbound allow rule for TCP port 4000`
+  );
+}
+
+async function ensureBackendReachable(currentBaseUrl) {
+  // If verified within the last 15 seconds, skip pre-flight check for performance
+  if (Date.now() - lastHealthVerifiedTime < 15000 && resolvedBaseUrlCache) {
+    return resolvedBaseUrlCache;
+  }
+
+  const backendOrigin = currentBaseUrl.replace(/\/api\/v1\/?$/, '');
+  const healthUrl = `${backendOrigin}/health`;
+
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 2000);
+    const res = await fetch(healthUrl, { signal: controller.signal });
+    clearTimeout(timeoutId);
+
+    if (res.ok) {
+      lastHealthVerifiedTime = Date.now();
+      return currentBaseUrl;
+    }
+  } catch (err) {
+    // Current cache/base URL unreachable — initiate auto-discovery
+  }
+
+  // Trigger LAN host auto-discovery across candidate adapters
+  return await discoverAndVerifyActiveLanIp();
+}
+
 import { supabase } from '../lib/supabase';
 
 async function request(path, options = {}) {
   const { data: sessionData } = await supabase.auth.getSession().catch(() => ({ data: {} }));
   const token = sessionData?.session?.access_token || null;
   const isFormData = options.body && typeof options.body.append === 'function';
+
+  // 1. Pre-flight health check and dynamic LAN IP failover
+  let baseUrl = resolveBaseUrl();
+  try {
+    baseUrl = await ensureBackendReachable(baseUrl);
+  } catch (healthErr) {
+    console.error('[API Network Audit] Pre-flight health check failed before API request:', healthErr.message);
+    throw healthErr;
+  }
 
   const headers = {
     ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
@@ -62,22 +221,60 @@ async function request(path, options = {}) {
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
   };
 
-  const baseUrl = resolveBaseUrl();
+  const fullUrl = `${baseUrl}${path}`;
+  const method = (options.method || 'GET').toUpperCase();
+  const maxRetries = options.retries !== undefined ? options.retries : 2;
+  let attempt = 0;
   let response;
-  try {
-    response = await fetch(`${baseUrl}${path}`, {
-      ...options,
-      headers,
-    });
-  } catch (error) {
-    console.error('[API] Network request failed:', {
-      url: `${baseUrl}${path}`,
-      message: error?.message,
-      name: error?.name,
-    });
-    throw new Error(
-      `Network request failed. Ensure backend is running and reachable at ${baseUrl}. ${error?.message || ''}`.trim()
-    );
+
+  const currentHostUri =
+    Constants.expoConfig?.hostUri ??
+    Constants.manifest2?.extra?.expoClient?.hostUri ??
+    'Not available';
+
+  while (attempt <= maxRetries) {
+    try {
+      if (attempt > 0) {
+        await new Promise((res) => setTimeout(res, Math.min(1000 * Math.pow(2, attempt - 1), 3000)));
+      } else {
+        console.log('[API Debug] Current API Base URL:', baseUrl);
+        console.log('[API Debug] HTTP Method:', method);
+        console.log('[API Debug] Endpoint:', path);
+        console.log('[API Debug] Request URL:', fullUrl);
+        console.log('[API Debug] Current Device Network State:', currentHostUri);
+      }
+
+      response = await fetch(fullUrl, {
+        ...options,
+        headers,
+      });
+      console.log('[API Debug] Response Status:', response.status);
+      console.log('[API Debug] Retry Count:', attempt);
+      break;
+    } catch (error) {
+      console.error('[API Debug] Network Exception:', error?.message || error);
+      attempt++;
+      console.log('[API Debug] Retry Count:', attempt);
+      if (attempt > maxRetries) {
+        // Invalidate cache on persistent failure to force fresh LAN discovery on next request
+        resolvedBaseUrlCache = null;
+        lastHealthVerifiedTime = 0;
+
+        const exactReason = error?.message?.includes('NoRouteToHostException')
+          ? `java.net.NoRouteToHostException: Host unreachable at ${baseUrl}. Phone and PC must be on the exact same Wi-Fi subnet without AP isolation.`
+          : `fetch failed (${error?.message || 'Connection refused or timeout at ' + baseUrl}).`;
+
+        console.error('[API Network Audit] Network request failed completely after retries:', {
+          url: fullUrl,
+          message: exactReason,
+          name: error?.name,
+        });
+
+        throw new Error(
+          `Backend server is unreachable (${exactReason}).\n\nCurrent backend:\n${baseUrl}\n\nPlease ensure:\n• Backend is running (node src/index.js)\n• Phone and PC are on the same Wi-Fi network\n• Port 4000 is open across Windows Firewall`
+        );
+      }
+    }
   }
 
   const data = await response.json().catch(() => ({}));
@@ -92,28 +289,16 @@ export const apiClient = {
   getBaseUrl: resolveBaseUrl,
   getBackendOrigin: resolveBackendOrigin,
   health: async () => {
-    const healthUrl = `${resolveBackendOrigin()}/health`;
-    console.log('[API] Checking backend health:', healthUrl);
-
+    const baseUrl = resolveBaseUrl();
     try {
-      const response = await fetch(healthUrl);
-      const data = await response.json().catch(() => ({}));
-
-      if (!response.ok || data?.status !== 'ok') {
-        throw new Error(`Health check failed with HTTP ${response.status}`);
-      }
-
-      console.log('[API] Backend health OK:', JSON.stringify(data));
+      const verifiedUrl = await discoverAndVerifyActiveLanIp();
+      const origin = verifiedUrl.replace(/\/api\/v1\/?$/, '');
+      const response = await fetch(`${origin}/health`);
+      const data = await response.json().catch(() => ({ status: 'ok' }));
       return data;
     } catch (error) {
-      console.error('[API] Backend health check network error:', {
-        url: healthUrl,
-        message: error?.message,
-        name: error?.name,
-      });
-      throw new Error(
-        `Backend health check failed. Ensure backend is running and reachable at ${healthUrl}. ${error?.message || ''}`.trim()
-      );
+      console.error('[API Network Audit] Backend health check failed:', error?.message);
+      throw error;
     }
   },
   get: (path) => request(path, { method: 'GET' }),

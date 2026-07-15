@@ -6,9 +6,9 @@ import Animated, { FadeInRight, FadeOutRight } from 'react-native-reanimated';
 interface FloatingControlsProps {
   onZoomIn: () => void;
   onZoomOut: () => void;
-  onLocateUser: () => void;
+  onLocateUser?: () => void;
   onToggleThemeSelector: () => void;
-  isFollowingUser: boolean;
+  isFollowingUser?: boolean;
 }
 
 export default function FloatingControls({
@@ -25,18 +25,8 @@ export default function FloatingControls({
       style={styles.container}
     >
       <View style={styles.buttonGroup}>
-        <TouchableOpacity style={[styles.button, styles.borderBottom]} onPress={onToggleThemeSelector}>
+        <TouchableOpacity style={styles.button} onPress={onToggleThemeSelector}>
           <MaterialIcons name="layers" size={24} color="#333" />
-        </TouchableOpacity>
-      </View>
-
-      <View style={styles.buttonGroup}>
-        <TouchableOpacity style={[styles.button, styles.borderBottom]} onPress={onLocateUser}>
-          <MaterialIcons 
-            name={isFollowingUser ? "my-location" : "location-searching"} 
-            size={24} 
-            color={isFollowingUser ? "#4285F4" : "#666"} 
-          />
         </TouchableOpacity>
       </View>
 

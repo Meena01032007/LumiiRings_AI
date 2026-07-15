@@ -1,9 +1,6 @@
 import { createClient } from '@supabase/supabase-js';
 import { env } from '../../config/env.js';
-import {
-  sendTelegramAudioFromUrl,
-  sendTelegramMessage,
-} from '../../utils/telegram.js';
+import { sendTelegramMessage } from '../../utils/telegram.js';
 
 let supabase = null;
 
@@ -18,61 +15,85 @@ function getSupabaseClient() {
   return supabase;
 }
 
-function formatTimestamp(dateStr) {
-  const date = dateStr ? new Date(dateStr) : new Date();
-  if (isNaN(date.getTime())) return dateStr || 'Unknown time';
-  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-  const day = String(date.getDate()).padStart(2, '0');
-  const month = months[date.getMonth()];
-  const year = date.getFullYear();
-
-  let hours = date.getHours();
-  const ampm = hours >= 12 ? 'PM' : 'AM';
-  hours = hours % 12 || 12;
-  const hh = String(hours).padStart(2, '0');
-  const mm = String(date.getMinutes()).padStart(2, '0');
-  const ss = String(date.getSeconds()).padStart(2, '0');
-
-  let tz = 'IST';
-  try {
-    const parts = new Intl.DateTimeFormat('en-US', { timeZoneName: 'short' }).formatToParts(date);
-    const tzPart = parts.find(p => p.type === 'timeZoneName');
-    if (tzPart && tzPart.value) {
-      tz = tzPart.value;
-    }
-  } catch (e) { }
-
-  return `${day} ${month} ${year}, ${hh}:${mm}:${ss} ${ampm} ${tz}`;
-}
-
 function resolveUsername(profile) {
   return profile?.username || 'User';
 }
 
-function buildSosMessage({ event_type, username, tracking_url, audio_url, created_at, trigger_source, message, latitude, longitude }) {
+function buildSosMessage({ event_type, username, audio_url, created_at, trigger_source, latitude, longitude }) {
+  const locationLink = (latitude !== undefined && latitude !== null && longitude !== undefined && longitude !== null)
+    ? `https://www.google.com/maps?q=${latitude},${longitude}`
+    : 'https://www.google.com/maps?q=0,0';
+  const audioStr = audio_url || 'Pending...';
+
   if (event_type === 'ENDED') {
     return [
       '✅ SOS ENDED',
-      `User: ${username}`,
-      `Time: ${created_at}`,
-      `Live Tracking: ${tracking_url}`,
+      '',
+      `${username} is no longer in emergency mode.`,
+      '',
+      'End Time:',
+      `${created_at}`
     ].join('\n');
   }
 
-  if (message) {
-    return message;
+  if (event_type === 'UPDATE') {
+    return [
+      '🚨 SOS UPDATE 🚨',
+      '',
+      `${username} is still in danger.`,
+      '',
+      'Time:',
+      `${created_at}`,
+      '',
+      'Latest Audio:',
+      `${audioStr}`,
+      '',
+      'Live Location:',
+      `${locationLink}`
+    ].join('\n');
   }
 
-  const timestamp = formatTimestamp(created_at);
-  const locationLink = (latitude && longitude)
-    ? `https://maps.google.com/?q=${latitude},${longitude}`
-    : tracking_url || 'https://maps.google.com/?q=0,0';
-  const audioStr = audio_url || 'Pending...';
+  if (String(trigger_source || '').toUpperCase() === 'AUTOMATIC') {
+    return [
+      '🚨 AUTOMATIC SOS ALERT 🚨',
+      '',
+      `${username} is in danger and needs your help.`,
+      '',
+      'Automatic emergency detection has been triggered.',
+      '',
+      'Time:',
+      `${created_at}`,
+      '',
+      'Live Location:',
+      `${locationLink}`,
+      '',
+      'Audio Recording:',
+      `${audioStr}`,
+      '',
+      'Please respond immediately.'
+    ].join('\n');
+  }
 
-  return `🚨🚨🚨 ALERT 🚨🚨🚨\n\n⚠️⚠️⚠️ ${username} is in danger ⚠️⚠️⚠️\n\n🕒 Timestamp: ${timestamp}\n\n📍 Live Location:\n${locationLink}\n\n🎤 Audio Recording:\n${audioStr}\n\nPlease check on them immediately.`;
+  return [
+    '🚨 SOS ALERT 🚨',
+    '',
+    `${username} is in danger and needs your help.`,
+    '',
+    'Time:',
+    `${created_at}`,
+    '',
+    'Live Location:',
+    `${locationLink}`,
+    '',
+    'Audio Recording:',
+    `${audioStr}`,
+    '',
+    'Please respond immediately.'
+  ].join('\n');
 }
 
 async function getProfile(client, userId) {
+  if (!userId) return null;
   const { data, error } = await client
     .from('profiles')
     .select('username')
@@ -87,6 +108,7 @@ async function getProfile(client, userId) {
 }
 
 async function getTrustedContacts(client, userId) {
+  if (!userId) return [];
   const { data, error } = await client
     .from('trusted_contacts')
     .select('name, telegram_id')
@@ -132,9 +154,36 @@ export async function sendSosTelegramAlert(alertPayload) {
   }
 
   try {
+    let userId = alertPayload.user_id;
+    let latestSosRecord = null;
+
+    if (alertPayload.alert_id) {
+      const { data } = await client
+        .from('sos_alerts')
+        .select('*')
+        .eq('id', alertPayload.alert_id)
+        .maybeSingle();
+      if (data) {
+        latestSosRecord = data;
+        if (!userId) userId = data.user_id;
+      }
+    }
+
+    if (!latestSosRecord && userId) {
+      const { data } = await client
+        .from('sos_alerts')
+        .select('*')
+        .eq('user_id', userId)
+        .order('created_at', { ascending: false })
+        .limit(1);
+      if (data && data.length > 0) {
+        latestSosRecord = data[0];
+      }
+    }
+
     const [profile, recipients] = await Promise.all([
-      getProfile(client, alertPayload.user_id),
-      getTrustedContacts(client, alertPayload.user_id),
+      getProfile(client, userId),
+      getTrustedContacts(client, userId),
     ]);
 
     console.log(`[SOS Telegram] Trusted contacts with Telegram IDs: ${recipients.length}`);
@@ -149,32 +198,34 @@ export async function sendSosTelegramAlert(alertPayload) {
     }
 
     const username = resolveUsername(profile);
-    const message = buildSosMessage({ ...alertPayload, username });
-    console.log('[SOS Telegram] Sending SOS Telegram alerts for:', alertPayload.alert_id);
+    const latitude = alertPayload.latitude ?? latestSosRecord?.latitude;
+    const longitude = alertPayload.longitude ?? latestSosRecord?.longitude;
+    const audioUrl = alertPayload.audio_url ?? latestSosRecord?.audio_url;
+    const createdAt = alertPayload.created_at ?? alertPayload.timestamp ?? latestSosRecord?.created_at ?? new Date().toISOString();
+    const triggerSource = alertPayload.trigger_source ?? latestSosRecord?.trigger_source ?? 'MANUAL';
+
+    const message = buildSosMessage({
+      event_type: alertPayload.event_type,
+      username,
+      audio_url: audioUrl,
+      created_at: createdAt,
+      trigger_source: triggerSource,
+      latitude,
+      longitude,
+    });
+
+    console.log('[SOS Telegram] Sending SOS Telegram alerts for:', alertPayload.alert_id || latestSosRecord?.id);
 
     const results = await Promise.allSettled(
       recipients.map(async (recipient) => {
-        await sendTelegramMessage(recipient.chatId, message);
-
-        let audioError = null;
-        if (alertPayload.audio_url) {
-          try {
-            await sendTelegramAudioFromUrl(
-              recipient.chatId,
-              alertPayload.audio_url,
-              `SOS audio from ${username}`
-            );
-          } catch (error) {
-            audioError = error.message || 'Telegram audio delivery failed.';
-            console.warn('[SOS Telegram] Audio link delivery failed:', recipient.chatId, audioError);
-          }
+        try {
+          await sendTelegramMessage(recipient.chatId, message);
+          console.log(`[Telegram] Message sent to ${recipient.chatId}`);
+          return { chatId: recipient.chatId, name: recipient.name };
+        } catch (err) {
+          console.log(`[Telegram] Failed for ${recipient.chatId}`);
+          throw err;
         }
-
-        return {
-          chatId: recipient.chatId,
-          name: recipient.name,
-          audioError,
-        };
       })
     );
 
@@ -189,8 +240,8 @@ export async function sendSosTelegramAlert(alertPayload) {
       }));
 
     return {
-      alert_id: alertPayload.alert_id,
-      user_id: alertPayload.user_id,
+      alert_id: alertPayload.alert_id || latestSosRecord?.id || null,
+      user_id: userId,
       sent,
       failed: errors.length,
       total: recipients.length,
@@ -208,3 +259,4 @@ export async function sendSosTelegramAlert(alertPayload) {
     };
   }
 }
+

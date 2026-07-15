@@ -13,10 +13,16 @@ import { watchLocation, getCurrentLocation, watchCompassHeading } from '../servi
 import { getRoute } from '../services/map/routeService';
 import { reverseGeocode } from '../services/map/geocodeService';
 import { Coordinates, MapMarkerData, RouteData, SearchResult } from '../utils/map/types';
+import { useCurrentLocation } from '../hooks/useCurrentLocation';
+import MyLocationButton from '../components/MyLocationButton';
 
 export default function MapScreen({ route: navRoute }: any) {
   const mapRef = useRef<LeafletMapRef>(null);
   const navigation = useNavigation();
+  const { isLoading: isLocating, isTracking, locateUser } = useCurrentLocation({
+    mapRef,
+    onLocationError: (msg) => Alert.alert('Location Alert', msg),
+  });
   
   // State
   const [showHeaderTitle, setShowHeaderTitle] = useState(true);
@@ -163,9 +169,7 @@ export default function MapScreen({ route: navRoute }: any) {
 
   const handleLocateUser = () => {
     setIsFollowingUser(true);
-    if (currentLocation) {
-      mapRef.current?.flyTo(currentLocation, 16);
-    }
+    locateUser();
   };
 
   const handleRegionChange = () => {
@@ -292,6 +296,12 @@ export default function MapScreen({ route: navRoute }: any) {
           onToggleThemeSelector={() => setIsThemeSelectorVisible(true)}
         />
       )}
+
+      <MyLocationButton
+        onPress={handleLocateUser}
+        isLoading={isLocating}
+        isTracking={isTracking || isFollowingUser}
+      />
 
       {!isNavigating && (
         <BottomSheet

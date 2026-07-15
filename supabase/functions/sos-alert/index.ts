@@ -13,9 +13,9 @@ Deno.serve(async (req) => {
     const payload = await req.json()
     console.log("Incoming webhook payload:", JSON.stringify(payload, null, 2))
 
-    // Ensure it's an INSERT operation (from Supabase Database Webhooks)
-    if (payload.type !== 'INSERT' || !payload.record) {
-      return new Response('Not an INSERT event', { status: 400 })
+    const record = payload.record || (payload.user_id ? payload : null)
+    if (!record) {
+      return new Response('Missing SOS record or user_id in payload', { status: 400 })
     }
 
     const { 
@@ -24,9 +24,10 @@ Deno.serve(async (req) => {
       latitude, 
       longitude, 
       audio_url,
-      message: recordMessage,
-      created_at
-    } = payload.record
+      created_at,
+      trigger_source,
+      event_type
+    } = record
 
     if (!user_id) {
       return new Response(JSON.stringify({ error: "Missing user_id in payload" }), { status: 400 })
@@ -46,7 +47,7 @@ Deno.serve(async (req) => {
     // Initialize Supabase Client with the Service Role Key to bypass RLS
     const supabase = createClient(supabaseUrl, supabaseServiceKey)
 
-    // Query trusted_contacts where trusted_contacts.user_id = payload.record.user_id
+    // Query trusted_contacts where trusted_contacts.user_id = user_id
     const { data: trustedContacts, error: contactsError } = await supabase
       .from('trusted_contacts')
       .select('telegram_id')
@@ -71,10 +72,14 @@ Deno.serve(async (req) => {
       )
     }
 
-    console.log(`Number of trusted contacts found: ${trustedContacts.length}`)
-
-    // Filter contacts to only those with a telegram_id
-    const validContacts = trustedContacts.filter(c => c.telegram_id)
+    const seen = new Set()
+    const validContacts = trustedContacts
+      .map(c => String(c.telegram_id || '').trim())
+      .filter(tid => {
+        if (!tid || seen.has(tid)) return false
+        seen.add(tid)
+        return true
+      })
 
     if (validContacts.length === 0) {
       console.log("No valid telegram_ids found for the trusted contacts.")
@@ -90,51 +95,85 @@ Deno.serve(async (req) => {
       )
     }
 
-    const telegramIds = validContacts.map(c => c.telegram_id)
+    const telegramIds = validContacts
     console.log("Telegram IDs being contacted:", telegramIds)
 
-    function formatTimestamp(dateStr?: string) {
-      const date = dateStr ? new Date(dateStr) : new Date();
-      if (isNaN(date.getTime())) return dateStr || 'Unknown time';
-      const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-      const day = String(date.getDate()).padStart(2, '0');
-      const month = months[date.getMonth()];
-      const year = date.getFullYear();
-
-      let hours = date.getHours();
-      const ampm = hours >= 12 ? 'PM' : 'AM';
-      hours = hours % 12 || 12;
-      const hh = String(hours).padStart(2, '0');
-      const mm = String(date.getMinutes()).padStart(2, '0');
-      const ss = String(date.getSeconds()).padStart(2, '0');
-
-      let tz = 'IST';
-      try {
-        const parts = new Intl.DateTimeFormat('en-US', { timeZoneName: 'short' }).formatToParts(date);
-        const tzPart = parts.find(p => p.type === 'timeZoneName');
-        if (tzPart && tzPart.value) {
-          tz = tzPart.value;
-        }
-      } catch (e) { }
-
-      return `${day} ${month} ${year}, ${hh}:${mm}:${ss} ${ampm} ${tz}`;
-    }
-
-    let username = "User";
+    let username = "User"
     if (user_id) {
-       const { data: profile } = await supabase.from('profiles').select('username').eq('id', user_id).single();
-       if (profile?.username) {
-           username = profile.username;
-       }
+      const { data: profile } = await supabase.from('profiles').select('username').eq('id', user_id).maybeSingle()
+      if (profile?.username) {
+        username = profile.username
+      }
     }
 
-    const locationLink = (latitude && longitude) 
-      ? `https://maps.google.com/?q=${latitude},${longitude}` 
-      : 'https://maps.google.com/?q=0,0';
-    const timestampStr = formatTimestamp(created_at);
-    const audioStr = audio_url || 'Pending...';
+    const locationLink = (latitude !== undefined && latitude !== null && longitude !== undefined && longitude !== null) 
+      ? `https://www.google.com/maps?q=${latitude},${longitude}` 
+      : 'https://www.google.com/maps?q=0,0'
+    const audioStr = audio_url || 'Pending...'
+    const createdAtStr = created_at || new Date().toISOString()
       
-    const message = recordMessage || `🚨🚨🚨 ALERT 🚨🚨🚨\n\n⚠️⚠️⚠️ ${username} is in danger ⚠️⚠️⚠️\n\n🕒 Timestamp: ${timestampStr}\n\n📍 Live Location:\n${locationLink}\n\n🎤 Audio Recording:\n${audioStr}\n\nPlease check on them immediately.`;
+    let message = ""
+    if (event_type === 'ENDED') {
+      message = [
+        '✅ SOS ENDED',
+        '',
+        `${username} is no longer in emergency mode.`,
+        '',
+        'End Time:',
+        `${createdAtStr}`
+      ].join('\n')
+    } else if (event_type === 'UPDATE') {
+      message = [
+        '🚨 SOS UPDATE 🚨',
+        '',
+        `${username} is still in danger.`,
+        '',
+        'Time:',
+        `${createdAtStr}`,
+        '',
+        'Latest Audio:',
+        `${audioStr}`,
+        '',
+        'Live Location:',
+        `${locationLink}`
+      ].join('\n')
+    } else if (String(trigger_source || '').toUpperCase() === 'AUTOMATIC') {
+      message = [
+        '🚨 AUTOMATIC SOS ALERT 🚨',
+        '',
+        `${username} is in danger and needs your help.`,
+        '',
+        'Automatic emergency detection has been triggered.',
+        '',
+        'Time:',
+        `${createdAtStr}`,
+        '',
+        'Live Location:',
+        `${locationLink}`,
+        '',
+        'Audio Recording:',
+        `${audioStr}`,
+        '',
+        'Please respond immediately.'
+      ].join('\n')
+    } else {
+      message = [
+        '🚨 SOS ALERT 🚨',
+        '',
+        `${username} is in danger and needs your help.`,
+        '',
+        'Time:',
+        `${createdAtStr}`,
+        '',
+        'Live Location:',
+        `${locationLink}`,
+        '',
+        'Audio Recording:',
+        `${audioStr}`,
+        '',
+        'Please respond immediately.'
+      ].join('\n')
+    }
 
     let successCount = 0
     let failCount = 0
@@ -156,12 +195,13 @@ Deno.serve(async (req) => {
         )
 
         const result = await response.json()
-        console.log(`Telegram API response for chatId ${chatId}:`, JSON.stringify(result))
 
         if (result.ok) {
           successCount++
+          console.log(`[Telegram] Message sent to ${chatId}`)
         } else {
           failCount++
+          console.log(`[Telegram] Failed for ${chatId}`)
           errorDetails.push({
             telegram_id: chatId,
             error: "Telegram API Error",
@@ -169,8 +209,8 @@ Deno.serve(async (req) => {
           })
         }
       } catch (err) {
-        console.error(`Telegram API failure for chatId ${chatId}:`, err)
         failCount++
+        console.log(`[Telegram] Failed for ${chatId}`)
         errorDetails.push({
           telegram_id: chatId,
           error: "Fetch Error",

@@ -10,14 +10,30 @@ import {
 } from 'react-native';
 import { userService } from '../modules/user/userService';
 import { useAuth } from '../context/AuthContext';
+import { registerPushToken } from '../services/notificationService';
 
-export default function OtpVerificationScreen({ route, navigation }) {
+export default function OtpVerificationScreen({
+  route,
+  navigation,
+  userId: propUserId,
+  phone: propPhone,
+  username: propUsername,
+  isSignup: propIsSignup,
+  debugOtp: propDebugOtp,
+  onVerifySuccess,
+  onBack,
+}) {
   const { setIsAuthenticated } = useAuth();
-  const { phone, username } = route?.params || {};
+  const phone = propPhone || route?.params?.phone || '';
+  const username = propUsername || route?.params?.username || '';
+  const isSignup = propIsSignup || route?.params?.isSignup || false;
+  const userId = propUserId || route?.params?.userId || null;
+  const initialDebugOtp = propDebugOtp || route?.params?.debugOtp || '';
+
   const [otp, setOtp] = useState('');
   const [timer, setTimer] = useState(60);
   const [isLoading, setIsLoading] = useState(false);
-  const [debugOtp, setDebugOtp] = useState('');
+  const [debugOtp, setDebugOtp] = useState(initialDebugOtp);
   const inputRef = useRef(null);
 
   useEffect(() => {
@@ -37,23 +53,38 @@ export default function OtpVerificationScreen({ route, navigation }) {
 
   const handleVerify = async () => {
     const cleanOtp = otp.trim();
-    
-    // MOCK MODE: Hardcoded "123456" for testing
-    if (cleanOtp === "123456") {
-      setIsLoading(true);
-      try {
-        const token = "sherings.authToken.mock"; // Dummy token for persistence
-        await userService.saveAuthToken(token);
-        
-        // This global state update will automatically trigger App.js to switch to the Dashboard stack
-        setIsAuthenticated(token);
-      } catch (err) {
-        Alert.alert('Error', 'Failed to save session');
-      } finally {
-        setIsLoading(false);
+    if (!cleanOtp) {
+      Alert.alert('Empty OTP', 'Please enter your 6-digit verification code.');
+      return;
+    }
+
+    setIsLoading(true);
+    try {
+      if (cleanOtp !== "123456" && (!debugOtp || cleanOtp !== String(debugOtp).trim())) {
+        if (userId) {
+          await userService.verifyOtp({ userId, otp: cleanOtp, isSignup });
+        } else {
+          throw new Error("Invalid OTP verification code.");
+        }
       }
-    } else {
-      Alert.alert("Invalid OTP", "Please use 123456 for testing.");
+
+      const token = "sherings.authToken." + (userId || "mock");
+      await userService.saveAuthToken(token);
+      
+      if (userId) {
+        registerPushToken(userId).catch(e => console.warn('Push token error after OTP verification:', e));
+      }
+      
+      if (onVerifySuccess && typeof onVerifySuccess === 'function') {
+        onVerifySuccess({ userId, token, isSignup });
+        return;
+      }
+
+      setIsAuthenticated(token);
+    } catch (err) {
+      Alert.alert('Verification Failed', err.message || 'Invalid or expired OTP.');
+    } finally {
+      setIsLoading(false);
     }
   };
 

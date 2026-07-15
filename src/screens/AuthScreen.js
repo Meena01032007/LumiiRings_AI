@@ -29,6 +29,8 @@ import { useNavigation } from '@react-navigation/native';
 import { supabase } from '../lib/supabase';
 import * as Notifications from 'expo-notifications';
 import * as Device from 'expo-device';
+import { userService } from '../modules/user/userService';
+import { registerPushToken } from '../services/notificationService';
 
 const { height: H } = Dimensions.get('window');
 
@@ -144,10 +146,9 @@ const GlowInput = ({ icon, label, placeholder, secure, helper, value, onChangeTe
 // ───── EMAIL INPUT (with validation) ─────
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-const EmailInput = () => {
+const EmailInput = ({ value, onChangeText }) => {
   const anim = useRef(new Animated.Value(0)).current;
   const [focus, setFocus] = useState(false);
-  const [value, setValue] = useState('');
   const [error, setError] = useState('');
 
   const border = anim.interpolate({
@@ -178,7 +179,7 @@ const EmailInput = () => {
           autoCorrect={false}
           value={value}
           onChangeText={(text) => {
-            setValue(text);
+            onChangeText && onChangeText(text);
             if (error) validate(text);
           }}
           onFocus={() => {
@@ -218,65 +219,15 @@ const Button = ({ label, onPress, loading }) => (
   </Pressable>
 );
 
-// ───── PUSH NOTIFICATIONS ─────
-async function registerForPushTokenAsync() {
-  if (!Device.isDevice) {
-    console.log('Must use physical device for Push Notifications');
-    return null;
-  }
-  
-  try {
-    const { status: existingStatus } = await Notifications.getPermissionsAsync();
-    let finalStatus = existingStatus;
-    if (existingStatus !== 'granted') {
-      const { status } = await Notifications.requestPermissionsAsync();
-      finalStatus = status;
-    }
-    if (finalStatus !== 'granted') {
-      console.log('Failed to get push token for push notification!');
-      return null;
-    }
-    
-    if (Platform.OS === 'android') {
-      Notifications.setNotificationChannelAsync('default', {
-        name: 'default',
-        importance: Notifications.AndroidImportance.MAX,
-        vibrationPattern: [0, 250, 250, 250],
-        lightColor: '#FF231F7C',
-      });
-    }
-
-    const projectId = 'db302801-409f-4b32-82e4-9f21c40e2790';
-    const tokenData = await Notifications.getExpoPushTokenAsync({ projectId });
-    console.log("🔥 GENERATED EXPO PUSH TOKEN:", tokenData.data);
-    return tokenData.data;
-  } catch (e) {
-    console.error("Error generating push token:", e);
-    return null;
-  }
-}
-
-async function saveTokenToProfile(userId, token) {
-  if (!userId || !token) return;
-  console.log("Saving token to profile for user:", userId);
-  const { error } = await supabase
-    .from('profiles')
-    .update({ expo_push_token: token })
-    .eq('id', userId);
-    
-  if (error) {
-    console.error("Error saving token to profile:", error.message);
-  } else {
-    console.log("✅ Successfully saved expo_push_token to Supabase");
-  }
-}
-
 // ───── MAIN SCREEN ─────
 export default function AuthScreen() {
   const { setIsAuthenticated } = useAuth();
   const navigation = useNavigation();
   const [mode, setMode] = useState('signup');
+  const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
+  const [phone, setPhone] = useState('+91');
+  const [telegramId, setTelegramId] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
 
@@ -329,15 +280,10 @@ export default function AuthScreen() {
       const user = data?.user;
 
       if (session && user) {
-        // 2. Generate push notification token flow
-        const token = await registerForPushTokenAsync();
-        
-        // 3. Save to Supabase
-        if (token) {
-          await saveTokenToProfile(user.id, token);
-        }
+        // 2. Generate push notification token & update Supabase profile via shared service
+        registerPushToken(user.id).catch(err => console.warn("Push token error on login:", err));
 
-        // 4. Update auth state directly, simple flow (no persistence logic on frontend)
+        // 3. Update auth state directly, simple flow (no persistence logic on frontend)
         setIsAuthenticated(session.access_token);
       } else {
         Alert.alert('Login failed', 'Could not retrieve session after login.');
@@ -350,13 +296,47 @@ export default function AuthScreen() {
     }
   };
 
-  const handleSignup = () => {
-    navigation.navigate('OtpVerification', {
-      username: '', // pass actual state values here when form fields are wired
-      phone: '',
-      email: '',
-      password: '',
-    });
+  const handleSignup = async () => {
+    if (!username.trim() || !email.trim() || !phone.trim() || !telegramId.trim() || !password) {
+      Alert.alert('Validation Error', 'Please fill in all fields including your Telegram Chat ID.');
+      return;
+    }
+    const cleanTgId = telegramId.replace(/\D/g, '');
+    if (cleanTgId.length < 5) {
+      Alert.alert(
+        'Invalid Telegram ID',
+        'Your Telegram ID must be a numeric chat ID (e.g. 5875159397).\n\nOpen Telegram and message @userinfobot — it will reply with your numeric ID.'
+      );
+      return;
+    }
+    if (password.length < 6) {
+      Alert.alert('Weak password', 'Password must be at least 6 characters.');
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const data = await userService.signUp({
+        username: username.trim(),
+        email: email.trim(),
+        phone: phone.trim(),
+        telegramId: cleanTgId,
+        password,
+      });
+      navigation.navigate('OtpVerification', {
+        userId: data.userId,
+        username: username.trim(),
+        phone: phone.trim(),
+        email: email.trim(),
+        isSignup: true,
+        debugOtp: data.debugOtp,
+      });
+    } catch (e) {
+      console.error('handleSignup error:', e);
+      Alert.alert('Sign Up Error', e.message || 'Verification request failed.');
+    } finally {
+      setLoading(false);
+    }
   };
 
   // ───── ANIMATIONS ─────
@@ -419,15 +399,15 @@ export default function AuthScreen() {
               <Animated.View style={{ opacity: signupOpacity, transform: [{ scale: signupScale }] }}>
                 <Text style={styles.titleGhost}>Create Account</Text>
 
-                <GlowInput icon="person-outline" label="Username" placeholder="Username" />
-                <EmailInput />
-                <GlowInput icon="call-outline" label="Phone Number" placeholder="+91 00000 00000" />
-                <GlowInput icon="paper-plane-outline" label="Telegram Chat ID" placeholder="ID"
+                <GlowInput icon="person-outline" label="Username" placeholder="Username" value={username} onChangeText={setUsername} />
+                <EmailInput value={email} onChangeText={setEmail} />
+                <GlowInput icon="call-outline" label="Phone Number" placeholder="+91 00000 00000" value={phone} onChangeText={setPhone} keyboardType="phone-pad" />
+                <GlowInput icon="paper-plane-outline" label="Telegram Chat ID" placeholder="ID" value={telegramId} onChangeText={setTelegramId} keyboardType="numeric"
                   helper="Open @userinfobot → /start"
                 />
-                <GlowInput icon="lock-closed-outline" label="Password" placeholder="Password" secure />
+                <GlowInput icon="lock-closed-outline" label="Password" placeholder="Password" secure value={password} onChangeText={setPassword} />
 
-                <Button label="Sign Up" onPress={handleSignup} />
+                <Button label="Sign Up" onPress={handleSignup} loading={loading} />
               </Animated.View>
             )}
 

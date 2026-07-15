@@ -70,31 +70,6 @@ export const userService = {
   },
 
   async signUp({ username, email, phone, telegramId, password }) {
-    const { data: signUpData, error: authError } = await supabase.auth.signUp({
-      email,
-      password,
-      options: {
-        emailRedirectTo: 'lumiiring://auth/confirm',
-        data: { username, phone },
-      },
-    });
-
-    if (authError) {
-      if (authError.message?.toLowerCase().includes('already registered')) {
-        throw new Error('This email is already registered. Please log in instead.');
-      }
-      throw authError;
-    }
-
-    if (!signUpData.user) {
-      throw new Error('Account creation failed. Please try again.');
-    }
-    if (signUpData.user.identities && signUpData.user.identities.length === 0) {
-      throw new Error('This email is already registered. Please log in instead.');
-    }
-
-    const userId = signUpData.user.id;
-
     const cleanTelegramId = (telegramId || '').replace(/\D/g, ''); 
     if (!cleanTelegramId || cleanTelegramId.length < 5) {
       throw new Error(
@@ -102,6 +77,76 @@ export const userService = {
       );
     }
 
+    // 1. Check if profile already exists for this email
+    const { data: existingProfile } = await supabase
+      .from('profiles')
+      .select('id, is_verified, username, email')
+      .eq('email', email)
+      .maybeSingle();
+
+    if (existingProfile && existingProfile.is_verified === true) {
+      throw new Error('This email is already registered. Please log in instead.');
+    }
+
+    // 2. Check if username is already taken by a verified account
+    const { data: existingUsername } = await supabase
+      .from('profiles')
+      .select('id, is_verified')
+      .eq('username', username)
+      .maybeSingle();
+
+    if (existingUsername && existingUsername.id !== existingProfile?.id && existingUsername.is_verified === true) {
+      throw new Error('Username is already taken. Please choose a different one.');
+    }
+
+    let userId = existingProfile?.id || null;
+
+    // 3. If no existing userId yet, or if we need auth.users registration
+    if (!userId) {
+      const { data: signUpData, error: authError } = await supabase.auth.signUp({
+        email,
+        password,
+        options: {
+          emailRedirectTo: 'lumiiring://auth/confirm',
+          data: { username, phone },
+        },
+      });
+
+      if (authError) {
+        if (authError.message?.toLowerCase().includes('already registered')) {
+          // Check if we can sign in or get user id to verify status
+          const { data: signInData } = await supabase.auth.signInWithPassword({ email, password });
+          if (signInData?.user?.id) {
+            userId = signInData.user.id;
+            const { data: prof } = await supabase.from('profiles').select('is_verified').eq('id', userId).maybeSingle();
+            if (prof && prof.is_verified === true) {
+              throw new Error('This email is already registered. Please log in instead.');
+            }
+          } else {
+            throw new Error('This email is already registered. Please log in instead.');
+          }
+        } else {
+          throw authError;
+        }
+      } else if (!signUpData?.user) {
+        throw new Error('Account creation failed. Please try again.');
+      } else {
+        userId = signUpData.user.id;
+        if (signUpData.user.identities && signUpData.user.identities.length === 0) {
+          // Email already in auth.users. Check verified status of profile if any
+          const { data: prof } = await supabase.from('profiles').select('is_verified').eq('id', userId).maybeSingle();
+          if (prof && prof.is_verified === true) {
+            throw new Error('This email is already registered. Please log in instead.');
+          }
+        }
+      }
+    }
+
+    if (!userId) {
+      throw new Error('Account creation failed. Could not determine user ID.');
+    }
+
+    // 4. Upsert profile as incomplete (is_verified: false) and update latest info
     const { error: profileError } = await supabase
       .from('profiles')
       .upsert(
@@ -123,6 +168,7 @@ export const userService = {
       throw profileError;
     }
 
+    // 5. Generate OTP and send via send-telegram-otp Edge Function
     let debugOtp = '';
     try {
       const { data: edgeData, error: edgeError } = await supabase.functions.invoke(

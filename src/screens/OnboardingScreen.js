@@ -321,6 +321,7 @@ export default function OnboardingScreen({ onComplete }) {
             phone={isSignup ? userPhone : loginUsernameOrEmail}
             username={isSignup ? userName : ''}
             isSignup={isSignup}
+            debugOtp={debugOtp}
             onVerifySuccess={handleVerifySuccess}
             onBack={() => setStep('account')}
           />

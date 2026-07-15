@@ -1,3 +1,5 @@
+import { createClient } from '@supabase/supabase-js';
+
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
@@ -19,75 +21,163 @@ Deno.serve(async (req) => {
     }
 
     const body = await req.json();
-    const latitude = Number(body.latitude);
-    const longitude = Number(body.longitude);
-    const audioUrl = String(body.audio_url ?? '');
-    const createdAt = String(body.created_at ?? new Date().toISOString());
+    const userId = body.user_id;
 
-    if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
-      return Response.json(
-        { error: 'latitude and longitude are required' },
-        { status: 400, headers: corsHeaders },
-      );
+    let supabase = null;
+    const supabaseUrl = Deno.env.get('SUPABASE_URL');
+    const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
+    if (supabaseUrl && supabaseServiceKey) {
+      supabase = createClient(supabaseUrl, supabaseServiceKey);
     }
 
-    // Build recipient list from request body only — NO hardcoded fallback IDs.
-    // Recipients must be provided as: [{ chatId: "...", name: "..." }]
+    let alert = null;
+    if (supabase && userId) {
+      const { data } = await supabase.from('sos_alerts').select('*').eq('user_id', userId).order('created_at', { ascending: false }).limit(1);
+      alert = data?.[0] || null;
+    }
+
+    const latitude = body.latitude ?? alert?.latitude;
+    const longitude = body.longitude ?? alert?.longitude;
+    const audioUrl = body.audio_url ?? alert?.audio_url;
+    const createdAt = body.created_at ?? body.timestamp ?? alert?.created_at ?? new Date().toISOString();
+    const triggerSource = body.trigger_source ?? alert?.trigger_source ?? 'MANUAL';
+    const eventType = body.event_type;
+
+    let username = "User";
+    if (supabase && userId) {
+      const { data: profile } = await supabase.from('profiles').select('username').eq('id', userId).maybeSingle();
+      if (profile?.username) {
+        username = profile.username;
+      }
+    }
+
     const recipients: Array<{ chatId: string; name?: string }> = [];
 
     if (Array.isArray(body.recipients) && body.recipients.length > 0) {
       for (const r of body.recipients) {
         if (r.chatId) {
-          recipients.push({ chatId: String(r.chatId), name: r.name ?? '' });
+          recipients.push({ chatId: String(r.chatId).trim(), name: r.name ?? '' });
         }
       }
     }
 
-    if (recipients.length === 0) {
+    if (supabase && userId) {
+      const { data: trustedContacts } = await supabase.from('trusted_contacts').select('telegram_id, name').eq('user_id', userId);
+      for (const c of (trustedContacts || [])) {
+        if (c.telegram_id) {
+          recipients.push({ chatId: String(c.telegram_id).trim(), name: c.name ?? '' });
+        }
+      }
+    }
+
+    const seen = new Set();
+    const validRecipients = recipients.filter(r => {
+      if (!r.chatId || seen.has(r.chatId)) return false;
+      seen.add(r.chatId);
+      return true;
+    });
+
+    if (validRecipients.length === 0) {
       return Response.json(
         { error: 'No trusted contacts with a Telegram ID found. Please add contacts with a Telegram ID.' },
         { status: 400, headers: corsHeaders },
       );
     }
 
+    const locationLink = (latitude !== undefined && latitude !== null && longitude !== undefined && longitude !== null)
+      ? `https://www.google.com/maps?q=${latitude},${longitude}`
+      : 'https://www.google.com/maps?q=0,0';
+    const audioStr = audioUrl || 'Pending...';
 
-    const locationLink = `https://maps.google.com/?q=${latitude},${longitude}`;
-    const audioLine = audioUrl && audioUrl !== 'pending'
-      ? `\n🎵 Audio: ${audioUrl}`
-      : '';
-
-    const text = [
-      '🚨 Lumiiring SOS Alert',
-      '',
-      '⚠️ User is in danger and needs help!',
-      '',
-      `📍 Location: ${locationLink}`,
-      `🕐 Time: ${createdAt}`,
-      audioLine,
-    ].join('\n');
+    let text = "";
+    if (eventType === 'ENDED') {
+      text = [
+        '✅ SOS ENDED',
+        '',
+        `${username} is no longer in emergency mode.`,
+        '',
+        'End Time:',
+        `${createdAt}`
+      ].join('\n');
+    } else if (eventType === 'UPDATE') {
+      text = [
+        '🚨 SOS UPDATE 🚨',
+        '',
+        `${username} is still in danger.`,
+        '',
+        'Time:',
+        `${createdAt}`,
+        '',
+        'Latest Audio:',
+        `${audioStr}`,
+        '',
+        'Live Location:',
+        `${locationLink}`
+      ].join('\n');
+    } else if (String(triggerSource || '').toUpperCase() === 'AUTOMATIC') {
+      text = [
+        '🚨 AUTOMATIC SOS ALERT 🚨',
+        '',
+        `${username} is in danger and needs your help.`,
+        '',
+        'Automatic emergency detection has been triggered.',
+        '',
+        'Time:',
+        `${createdAt}`,
+        '',
+        'Live Location:',
+        `${locationLink}`,
+        '',
+        'Audio Recording:',
+        `${audioStr}`,
+        '',
+        'Please respond immediately.'
+      ].join('\n');
+    } else {
+      text = [
+        '🚨 SOS ALERT 🚨',
+        '',
+        `${username} is in danger and needs your help.`,
+        '',
+        'Time:',
+        `${createdAt}`,
+        '',
+        'Live Location:',
+        `${locationLink}`,
+        '',
+        'Audio Recording:',
+        `${audioStr}`,
+        '',
+        'Please respond immediately.'
+      ].join('\n');
+    }
 
     // Send to every trusted contact
     const results = await Promise.allSettled(
-      recipients.map(async (recipient) => {
-        const telegramResponse = await fetch(
-          `https://api.telegram.org/bot${telegramBotToken}/sendMessage`,
-          {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({
-              chat_id: recipient.chatId,
-              text,
-              disable_web_page_preview: false,
-            }),
-          },
-        );
+      validRecipients.map(async (recipient) => {
+        try {
+          const telegramResponse = await fetch(
+            `https://api.telegram.org/bot${telegramBotToken}/sendMessage`,
+            {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                chat_id: recipient.chatId,
+                text,
+              }),
+            },
+          );
 
-        const payload = await telegramResponse.json().catch(() => ({}));
-        if (!telegramResponse.ok) {
-          throw new Error(payload.description ?? `Telegram delivery failed for chat ${recipient.chatId}`);
+          const payload = await telegramResponse.json().catch(() => ({}));
+          if (!telegramResponse.ok) {
+            throw new Error(payload.description ?? `Telegram delivery failed for chat ${recipient.chatId}`);
+          }
+          console.log(`[Telegram] Message sent to ${recipient.chatId}`);
+          return { chatId: recipient.chatId, name: recipient.name, status: 'sent' };
+        } catch (err) {
+          console.log(`[Telegram] Failed for ${recipient.chatId}`);
+          throw err;
         }
-
-        return { chatId: recipient.chatId, name: recipient.name, status: 'sent' };
       }),
     );
 
@@ -98,7 +188,7 @@ Deno.serve(async (req) => {
     const failed = results
       .filter((r) => r.status === 'rejected')
       .map((r, i) => ({
-        chatId: recipients[i]?.chatId,
+        chatId: validRecipients[i]?.chatId,
         error: (r as PromiseRejectedResult).reason?.message ?? 'Unknown error',
       }));
 
@@ -106,7 +196,7 @@ Deno.serve(async (req) => {
       {
         sent: sent.length,
         failed: failed.length,
-        total: recipients.length,
+        total: validRecipients.length,
         recipients: sent,
         errors: failed,
         locationLink,

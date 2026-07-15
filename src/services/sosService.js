@@ -517,7 +517,7 @@ async function triggerSOS(options = {}) {
     await apiClient.post('/sos/start', {
       alert_id: currentAlertId,
       user_id: activeUserId,
-      trigger_source: options.triggerSource || 'AUTOMATIC',
+      trigger_source: options.triggerSource || 'MANUAL',
       latitude,
       longitude,
     }).catch(err => console.warn('[SOS] /sos/start notify failed (non-fatal):', err?.message));

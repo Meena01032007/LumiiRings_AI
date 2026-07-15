@@ -8,7 +8,6 @@ const corsHeaders = {
 
 // @ts-ignore
 Deno.serve(async (req) => {
-  // Handle CORS preflight requests
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders })
   }
@@ -24,11 +23,23 @@ Deno.serve(async (req) => {
 
     const supabase = createClient(supabaseUrl, supabaseServiceKey);
     const body = await req.json();
-    const { user_id, message, location_link, audio_url, is_audio, clip_number } = body;
+    const { user_id, latitude, longitude, audio_url, created_at, timestamp, trigger_source, event_type } = body;
 
     if (!user_id) {
        return Response.json({ error: "Missing user_id" }, { status: 400, headers: corsHeaders })
     }
+
+    let alert = null;
+    const { data: alertsData } = await supabase.from('sos_alerts').select('*').eq('user_id', user_id).order('created_at', { ascending: false }).limit(1);
+    if (alertsData && alertsData.length > 0) {
+      alert = alertsData[0];
+    }
+
+    const lat = latitude ?? alert?.latitude;
+    const lon = longitude ?? alert?.longitude;
+    const audioUrl = audio_url ?? alert?.audio_url;
+    const createdAtStr = created_at ?? timestamp ?? alert?.created_at ?? new Date().toISOString();
+    const triggerSource = trigger_source ?? alert?.trigger_source ?? 'MANUAL';
 
     // 1. Fetch trusted contacts
     const { data: contacts, error } = await supabase
@@ -41,60 +52,124 @@ Deno.serve(async (req) => {
       return Response.json({ error: "DB fetch failed" }, { status: 500, headers: corsHeaders });
     }
 
-    if (!contacts || contacts.length === 0) {
+    const seen = new Set();
+    const validContacts = (contacts || [])
+      .map(c => String(c.telegram_id || '').trim())
+      .filter(tid => {
+        if (!tid || seen.has(tid)) return false;
+        seen.add(tid);
+        return true;
+      });
+
+    if (validContacts.length === 0) {
       return Response.json({ error: "No trusted contacts found" }, { status: 404, headers: corsHeaders });
     }
 
-    console.log("Contacts found:", contacts);
-
-    let username = "The user";
-    if (user_id) {
-       const { data: profile } = await supabase.from('profiles').select('username, first_name, full_name').eq('id', user_id).single();
-       if (profile) {
-           username = profile.username || profile.full_name || profile.first_name || "The user";
-       }
+    let username = "User";
+    const { data: profile } = await supabase.from('profiles').select('username').eq('id', user_id).maybeSingle();
+    if (profile?.username) {
+      username = profile.username;
     }
+
+    const locationLink = (lat !== undefined && lat !== null && lon !== undefined && lon !== null)
+      ? `https://www.google.com/maps?q=${lat},${lon}`
+      : 'https://www.google.com/maps?q=0,0';
+    const audioStr = audioUrl || 'Pending...';
 
     // 2. Prepare SOS message
     let text = "";
-
-    if (is_audio) {
-      text = `🎤 Audio Evidence Received\n\nAudio Clip ${clip_number || '1'}\n\n🔗 Audio URL:\n${audio_url}`;
-    } else if (message && !message.includes('Your trusted contact needs help immediately')) {
-      text = message;
-      if (location_link && !text.includes('📍 Live Location') && !text.includes('📍 Location')) {
-        text += `\n\n📍 Live Location:\n${location_link}`;
-      }
+    if (event_type === 'ENDED') {
+      text = [
+        '✅ SOS ENDED',
+        '',
+        `${username} is no longer in emergency mode.`,
+        '',
+        'End Time:',
+        `${createdAtStr}`
+      ].join('\n');
+    } else if (event_type === 'UPDATE') {
+      text = [
+        '🚨 SOS UPDATE 🚨',
+        '',
+        `${username} is still in danger.`,
+        '',
+        'Time:',
+        `${createdAtStr}`,
+        '',
+        'Latest Audio:',
+        `${audioStr}`,
+        '',
+        'Live Location:',
+        `${locationLink}`
+      ].join('\n');
+    } else if (String(triggerSource || '').toUpperCase() === 'AUTOMATIC') {
+      text = [
+        '🚨 AUTOMATIC SOS ALERT 🚨',
+        '',
+        `${username} is in danger and needs your help.`,
+        '',
+        'Automatic emergency detection has been triggered.',
+        '',
+        'Time:',
+        `${createdAtStr}`,
+        '',
+        'Live Location:',
+        `${locationLink}`,
+        '',
+        'Audio Recording:',
+        `${audioStr}`,
+        '',
+        'Please respond immediately.'
+      ].join('\n');
     } else {
-      text = `🚨 SOS ALERT!\n\n${username} is in danger and may need immediate assistance.\n\n📍 Live Location:\n${location_link || 'Location unavailable'}\n\nPlease check on them immediately.`;
+      text = [
+        '🚨 SOS ALERT 🚨',
+        '',
+        `${username} is in danger and needs your help.`,
+        '',
+        'Time:',
+        `${createdAtStr}`,
+        '',
+        'Live Location:',
+        `${locationLink}`,
+        '',
+        'Audio Recording:',
+        `${audioStr}`,
+        '',
+        'Please respond immediately.'
+      ].join('\n');
     }
 
     // 3. Send Telegram message to all contacts
     const results = [];
 
-    for (const c of contacts) {
-      const chatId = c.telegram_id;
-      if (!chatId) continue;
+    for (const chatId of validContacts) {
+      try {
+        const response = await fetch(
+          `https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              chat_id: chatId,
+              text: text,
+            }),
+          }
+        );
 
-      const response = await fetch(
-        `https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            chat_id: chatId,
-            text: text,
-          }),
+        const result = await response.json();
+
+        if (result.ok) {
+          console.log(`[Telegram] Message sent to ${chatId}`);
+          results.push({ chat_id: chatId, ok: true });
+        } else {
+          console.log(`[Telegram] Failed for ${chatId}`);
+          results.push({ chat_id: chatId, ok: false });
         }
-      );
-
-      const result = await response.json();
-      console.log("Sent to:", chatId, result);
-
-      results.push({
-        chat_id: chatId,
-        ok: result.ok,
-      });
+      } catch (err) {
+        console.log(`[Telegram] Failed for ${chatId}`);
+        results.push({ chat_id: chatId, ok: false });
+      }
     }
 
     return Response.json({

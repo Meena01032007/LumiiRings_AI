@@ -23,7 +23,8 @@ interface LeafletMapProps {
 }
 
 export interface LeafletMapRef {
-  flyTo: (coords: Coordinates, zoom?: number) => void;
+  flyTo: (coords: Coordinates, zoom?: number, duration?: number) => void;
+  injectJavaScript: (script: string) => void;
   setTheme: (themeKey: string) => void;
   drawRoutes: (routes: RouteData[], selectedIndex: number) => void;
   clearRoutes: () => void;
@@ -89,32 +90,50 @@ const generateHtml = (theme: string, initialLocation?: Coordinates) => `
     map.on('contextmenu', function(e) { sendToRN('onMapLongPress', { latitude: e.latlng.lat, longitude: e.latlng.lng }); });
     map.on('moveend', function() { sendToRN('onRegionChange', map.getCenter()); });
 
-    window.updateUserLocation = function(lat, lng, mode, heading) {
-      var iconHtml = ICONS.greenPin;
-      if (mode === 'driving-car') iconHtml = ICONS.car;
-      else if (mode === 'cycling-regular') iconHtml = ICONS.bike;
-      else if (mode === 'foot-walking') iconHtml = ICONS.walk;
+    window.updateUserLocation = function(lat, lng, mode, heading, accuracy, isNavigatingRoute) {
+      var iconHtml;
+      if (isNavigatingRoute && mode === 'driving-car') iconHtml = ICONS.car;
+      else if (isNavigatingRoute && mode === 'cycling-regular') iconHtml = ICONS.bike;
+      else if (isNavigatingRoute && mode === 'foot-walking') iconHtml = ICONS.walk;
+      else {
+        iconHtml = '<div style="position: relative; width: 28px; height: 28px; display: flex; align-items: center; justify-content: center;"><div style="position: absolute; width: 28px; height: 28px; background: rgba(66, 133, 244, 0.25); border-radius: 50%; box-shadow: 0 0 10px rgba(66, 133, 244, 0.6);"></div><div style="position: absolute; width: 18px; height: 18px; background: #FFFFFF; border-radius: 50%; box-shadow: 0 1px 3px rgba(0,0,0,0.3);"></div><div style="position: absolute; width: 12px; height: 12px; background: #4285F4; border-radius: 50%;"></div>' + (typeof heading === 'number' && !isNaN(heading) && heading >= 0 ? '<div style="position: absolute; top: 0px; width: 0; height: 0; border-left: 4px solid transparent; border-right: 4px solid transparent; border-bottom: 6px solid #4285F4;"></div>' : '') + '</div>';
+      }
 
-      // Apply rotation to the inner HTML content to avoid messing with Leaflet's base transform
-      var rotatedHtml = '<div style="transform: rotate(' + (heading || 0) + 'deg); transition: transform 1s ease-out; width: 100%; height: 100%;">' + iconHtml + '</div>';
+      var rotatedHtml = '<div style="transform: rotate(' + (heading || 0) + 'deg); transition: transform 0.5s ease-out; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center;">' + iconHtml + '</div>';
 
       var icon = L.divIcon({ 
         className: 'user-marker-icon', 
         html: rotatedHtml, 
         iconSize: [36, 36], 
-        iconAnchor: [18, 18] // Center anchor for proper rotation 
+        iconAnchor: [18, 18] 
       });
 
       if (userMarker) {
         userMarker.setLatLng([lat, lng]);
         userMarker.setIcon(icon);
       } else {
-        userMarker = L.marker([lat, lng], { icon: icon, zIndexOffset: 1000 }).addTo(map);
+        userMarker = L.marker([lat, lng], { icon: icon, zIndexOffset: 2000 }).addTo(map);
+      }
+
+      if (typeof accuracy === 'number' && accuracy > 0) {
+        if (window.myAccuracyCircle) {
+          window.myAccuracyCircle.setLatLng([lat, lng]);
+          window.myAccuracyCircle.setRadius(accuracy);
+        } else {
+          window.myAccuracyCircle = L.circle([lat, lng], {
+            radius: accuracy,
+            color: '#4285F4',
+            weight: 1,
+            opacity: 0.3,
+            fillColor: '#4285F4',
+            fillOpacity: 0.15
+          }).addTo(map);
+        }
       }
     };
 
-    window.flyTo = function(lat, lng, zoom) {
-      map.flyTo([lat, lng], zoom || 15, { duration: 1 });
+    window.flyTo = function(lat, lng, zoom, duration) {
+      map.flyTo([lat, lng], zoom || 15, { duration: duration || 1 });
     };
 
     window.setMarkers = function(markersJson) {
@@ -179,8 +198,11 @@ const LeafletMap = forwardRef<LeafletMapRef, LeafletMapProps>(({
   const initialTheme = useRef(theme);
 
   useImperativeHandle(ref, () => ({
-    flyTo: (coords, zoom) => {
-      webViewRef.current?.injectJavaScript(`window.flyTo(${coords.latitude}, ${coords.longitude}, ${zoom}); true;`);
+    flyTo: (coords, zoom, duration) => {
+      webViewRef.current?.injectJavaScript(`window.flyTo(${coords.latitude}, ${coords.longitude}, ${zoom}, ${duration || 1.5}); true;`);
+    },
+    injectJavaScript: (script: string) => {
+      webViewRef.current?.injectJavaScript(script);
     },
     setTheme: (themeKey) => {
       const url = MAP_THEMES[themeKey as keyof typeof MAP_THEMES];
@@ -196,9 +218,11 @@ const LeafletMap = forwardRef<LeafletMapRef, LeafletMapProps>(({
 
   useEffect(() => {
     if (isReady.current && currentLocation) {
-      webViewRef.current?.injectJavaScript(`window.updateUserLocation(${currentLocation.latitude}, ${currentLocation.longitude}, '${transportMode}', ${heading}); true;`);
+      const acc = currentLocation.accuracy || 0;
+      const isNav = routes && routes.length > 0;
+      webViewRef.current?.injectJavaScript(`window.updateUserLocation(${currentLocation.latitude}, ${currentLocation.longitude}, '${transportMode}', ${heading || 0}, ${acc}, ${isNav}); true;`);
     }
-  }, [currentLocation, transportMode, heading]);
+  }, [currentLocation, transportMode, heading, routes]);
 
   useEffect(() => {
     if (isReady.current) {
@@ -223,7 +247,9 @@ const LeafletMap = forwardRef<LeafletMapRef, LeafletMapProps>(({
         case 'onMapReady':
           isReady.current = true;
           if (currentLocation) {
-            webViewRef.current?.injectJavaScript(`window.updateUserLocation(${currentLocation.latitude}, ${currentLocation.longitude}, '${transportMode}', ${heading}); true;`);
+            const acc = currentLocation.accuracy || 0;
+            const isNav = routes && routes.length > 0;
+            webViewRef.current?.injectJavaScript(`window.updateUserLocation(${currentLocation.latitude}, ${currentLocation.longitude}, '${transportMode}', ${heading || 0}, ${acc}, ${isNav}); true;`);
           }
           if (markers.length > 0) {
             webViewRef.current?.injectJavaScript(`window.setMarkers('${JSON.stringify(markers)}'); true;`);

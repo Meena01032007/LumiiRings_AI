@@ -3,7 +3,7 @@
  * Now includes the incoming call screen for verification calls.
  */
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -13,13 +13,12 @@ import {
   Vibration,
   Animated,
   Easing,
-  Platform,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { createAudioPlayer, setAudioModeAsync } from 'expo-audio';
 import * as ExpoKeepAwake from 'expo-keep-awake';
 import { escalationService } from '../services/escalationService';
-import { sosService } from '../services/sosService'; // <-- NEW IMPORT
+import { sosService } from '../services/sosService';
 
 let WARNING_SOUND = null;
 let EMERGENCY_RINGTONE = null;
@@ -77,7 +76,7 @@ export default function EmergencyOverlay({ children }) {
     countdownMs: 0,
   });
 
-  // ---- NEW: Call state (from sosService) ----
+  // ---- Call state (from sosService) ----
   const [callState, setCallState] = useState({
     type: 'IDLE', // 'IDLE' | 'INCOMING_CALL' | 'CALL_ANSWERED' | 'CALLS_FAILED'
     attempt: 0,
@@ -189,6 +188,14 @@ export default function EmergencyOverlay({ children }) {
   const showCallScreen = callState.type === 'INCOMING_CALL';
   const remainingSeconds = Math.ceil(state.countdownMs / 1000);
 
+  // ---- "I'm Safe" handler (cancels SOS immediately without biometric verification) ----
+  const handleImSafe = useCallback(() => {
+    console.log('[EmergencyOverlay] ═══ "I\'m Safe" button pressed ════════════');
+    console.log('[EmergencyOverlay] ✅ ACCEPTED — cancelling SOS immediately.');
+    console.log('[EmergencyOverlay] ══════════════════════════════════════════════');
+    escalationService.resolveEmergency();
+  }, []);
+
   // ============================================================
   // RENDER: Incoming Call Screen (full-screen overlay)
   // ============================================================
@@ -242,9 +249,9 @@ export default function EmergencyOverlay({ children }) {
 
   // ============================================================
   // RENDER: Escalation Overlay (SAFE_CHECK stage only)
-  // Shows "Are you safe?" with two buttons.
-  //   "I'm Safe"     → resolveEmergency() → full stop
-  //   "I need Help"  → userIndicatedNeedHelp() → immediately go to CALLING
+  // Shows "Are you safe?" with countdown.
+  //   "I'm Safe"    → handleImSafe() → immediately resolves emergency
+  //   "I need Help" → userIndicatedNeedHelp() → immediately go to CALLING
   // ============================================================
   return (
     <View style={styles.root}>
@@ -273,17 +280,15 @@ export default function EmergencyOverlay({ children }) {
               </Text>
             </Animated.View>
 
-            {/* I am Safe — stops EVERYTHING */}
+            {/* I'm Safe button */}
             <TouchableOpacity
               style={styles.safeBtn}
-              onPress={() => {
-                escalationService.resolveEmergency();
-              }}
+              onPress={handleImSafe}
             >
               <Text style={styles.safeBtnText}>I'm Safe</Text>
             </TouchableOpacity>
-
-            {/* I need Help — skip countdown, go immediately to CALLING */}
+            
+            {/* I need Help — skip countdown, go immediately to CALLING (unchanged) */}
             <TouchableOpacity
               style={styles.sosBtn}
               onPress={() => escalationService.userIndicatedNeedHelp()}

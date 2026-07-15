@@ -13,7 +13,7 @@ import AuthScreen from './src/screens/AuthScreen';
 import OtpVerificationScreen from './src/screens/OtpVerificationScreen';
 import MapScreen from './src/screens/MapScreen';
 import SettingsScreen from './src/screens/SettingsScreen';
-import VideoWelcomeScreen from './src/screens/VideoWelcomeScreen';
+import WelcomeScreen from './src/screens/WelcomeScreen';
 
 import { AuthProvider } from './src/context/AuthContext';
 import { AppStateProvider } from './src/state/AppStateContext';
@@ -61,7 +61,6 @@ export default function App() {
   const [booting, setBooting] = React.useState(true);
   const [authToken, setAuthToken] = React.useState(null);
   const [onboarded, setOnboarded] = React.useState(false);
-  const [videoWatched, setVideoWatched] = React.useState(false);
   const [sosState, setSosState] = React.useState({ status: 'IDLE', countdownMs: 0 });
 
   React.useEffect(() => {
@@ -75,13 +74,23 @@ export default function App() {
 
   // ───────────────────────── PROFILE HYDRATION ─────────────────────────
   // Shared helper: fetch profile from Supabase and cache it locally.
-  // Called both on app startup AND whenever authToken becomes non-null after login.
+  // Called both on app startup AND whenever authToken becomes non-null after login/signup.
   const hydrateProfile = React.useCallback(async () => {
     try {
+      let userId = null;
       const { data: { session } } = await supabase.auth.getSession();
-      if (!session?.user?.id) return;
+      if (session?.user?.id) {
+        userId = session.user.id;
+      } else {
+        const localProf = await userService.loadLocalProfile();
+        if (localProf?.userId) {
+          userId = localProf.userId;
+        } else if (typeof authToken === 'string' && authToken.startsWith('sherings.authToken.')) {
+          userId = authToken.replace('sherings.authToken.', '');
+        }
+      }
 
-      const userId = session.user.id;
+      if (!userId) return;
 
       // Fetch fresh profile row from DB
       const { data: dbProfile } = await supabase
@@ -99,7 +108,7 @@ export default function App() {
       // Build cache object matching the shape DashboardScreen expects
       const profileToCache = {
         userId,
-        userName: dbProfile?.username || session.user.user_metadata?.username || '',
+        userName: dbProfile?.username || session?.user?.user_metadata?.username || '',
         userPhone: dbProfile?.phone || '',
         phoneVerified: Boolean(dbProfile?.is_verified),
         contacts: dbContacts || [],
@@ -111,10 +120,13 @@ export default function App() {
 
       // Also persist via userService for compatibility with other screens
       await userService.saveLocalProfile(profileToCache);
+
+      // Trigger push token registration in background now that profile exists & is verified
+      registerPushToken(userId).catch(e => console.warn('Push token registration error during hydration:', e));
     } catch (e) {
       console.warn('hydrateProfile error:', e);
     }
-  }, []);
+  }, [authToken]);
 
   // ───────────────────────── INIT (bootstrap on launch) ─────────────────────────
   React.useEffect(() => {
@@ -195,9 +207,14 @@ export default function App() {
               }}
             >
 
-              {/* ───── AUTH ───── */}
+              {/* ───── AUTH & WELCOME ───── */}
               {showAuth && (
                 <>
+                  <Stack.Screen
+                    name="Welcome"
+                    component={WelcomeScreen}
+                    options={{ headerShown: false }}
+                  />
                   <Stack.Screen
                     name="Auth"
                     component={AuthScreen}
@@ -214,18 +231,11 @@ export default function App() {
               {/* ───── APP (Authenticated) ───── */}
               {!showAuth && (
                 <>
-                  {!videoWatched && (
-                    <Stack.Screen name="VideoWelcome" options={{ headerShown: false }}>
-                      {() => <VideoWelcomeScreen onComplete={() => setVideoWatched(true)} />}
-                    </Stack.Screen>
-                  )}
-                  {videoWatched && (
-                    <>
-                      <Stack.Screen
-                        name="Dashboard"
-                        component={DashboardScreen}
-                        options={{ headerShown: false }}
-                      />
+                  <Stack.Screen
+                    name="Dashboard"
+                    component={DashboardScreen}
+                    options={{ headerShown: false }}
+                  />
 
                   <Stack.Screen name="Profile" options={{ title: 'Profile & Contacts' }}>
                     {() => (
@@ -260,8 +270,6 @@ export default function App() {
                     component={SettingsScreen}
                     options={{ title: 'Settings' }}
                   />
-                    </>
-                  )}
                 </>
               )}
 

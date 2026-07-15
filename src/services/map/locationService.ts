@@ -36,10 +36,12 @@ export const getCurrentLocation = async (): Promise<Coordinates> => {
   return {
     latitude: location.coords.latitude,
     longitude: location.coords.longitude,
+    accuracy: location.coords.accuracy !== null ? location.coords.accuracy : undefined,
+    heading: location.coords.heading !== null && location.coords.heading >= 0 ? location.coords.heading : undefined,
   };
 };
 
-export const watchLocation = async (callback: (coords: Coordinates & { heading?: number }) => void) => {
+export const watchLocation = async (callback: (coords: Coordinates) => void) => {
   await requestLocationPermissions();
   return await Location.watchPositionAsync(
     {
@@ -51,7 +53,8 @@ export const watchLocation = async (callback: (coords: Coordinates & { heading?:
       callback({
         latitude: location.coords.latitude,
         longitude: location.coords.longitude,
-        heading: location.coords.heading !== null ? location.coords.heading : undefined,
+        accuracy: location.coords.accuracy !== null ? location.coords.accuracy : undefined,
+        heading: location.coords.heading !== null && location.coords.heading >= 0 ? location.coords.heading : undefined,
       });
     }
   );
