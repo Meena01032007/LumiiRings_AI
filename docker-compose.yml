@@ -1,0 +1,13 @@
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: lumiiring-backend
+    env_file:
+      - ./backend/.env
+    ports:
+      - "4000:4000"
+    restart: unless-stopped
+    # Note: Supabase and Telegram Bot API are external cloud-hosted services,
+    # so they are not containerized here. The backend communicates with them directly via internet.

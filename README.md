@@ -111,13 +111,62 @@ npm install
 npx expo start -c
 ```
 
-### Backend
+### Backend (Local Node.js)
 
 ```bash
 cd backend
 npm install
 npm run dev
 ```
+
+### Backend (Docker & Docker Compose)
+
+The backend is fully containerized for production and development. The React Native (Expo) mobile app continues running normally on your physical device or emulator and communicates with the Docker container over port 4000 (`http://<LAN_IP>:4000/api/v1`).
+
+#### Using Docker Compose (Recommended)
+
+1. **Start the backend container (and build if needed):**
+   ```bash
+   docker compose up -d
+   ```
+   *This loads environment variables automatically from `backend/.env` and maps port `4000:4000`.*
+
+2. **Check logs:**
+   ```bash
+   docker compose logs -f backend
+   ```
+
+3. **Stop the backend container:**
+   ```bash
+   docker compose down
+   ```
+
+4. **Rebuild the backend container (after making code changes):**
+   ```bash
+   docker compose up -d --build
+   ```
+
+#### Using Standalone Docker Commands
+
+- **Build the image manually:**
+  ```bash
+  docker build -t lumiiring-backend ./backend
+  ```
+
+- **Run the container manually:**
+  ```bash
+  docker run -d -p 4000:4000 --name lumiiring-backend --env-file ./backend/.env lumiiring-backend
+  ```
+
+- **Stop and remove the container:**
+  ```bash
+  docker stop lumiiring-backend && docker rm lumiiring-backend
+  ```
+
+- **Rebuild from scratch:**
+  ```bash
+  docker build --no-cache -t lumiiring-backend ./backend
+  ```
 
 ### ML Baseline Training
 
