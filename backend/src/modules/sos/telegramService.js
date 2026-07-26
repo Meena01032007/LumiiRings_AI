@@ -108,27 +108,51 @@ async function getProfile(client, userId) {
 }
 
 async function getTrustedContacts(client, userId) {
-  if (!userId) return [];
+  if (!userId) {
+    console.warn('[SOS Telegram] getTrustedContacts: userId is null/undefined — cannot fetch contacts');
+    return [];
+  }
   const { data, error } = await client
     .from('trusted_contacts')
     .select('name, telegram_id')
     .eq('user_id', userId);
 
   if (error) {
+    console.error('[SOS Telegram] ❌ Supabase error fetching trusted_contacts:');
+    console.error('  message:', error.message);
+    console.error('  code:', error.code);
+    console.error('  details:', error.details);
+    console.error('  hint:', error.hint);
     throw new Error(`Trusted contacts fetch failed: ${error.message}`);
   }
 
+  console.log(`[SOS Telegram] trusted_contacts raw rows for user ${userId}:`, data?.length ?? 0);
+  if (data) {
+    data.forEach((c, i) => {
+      console.log(`  [${i}] name=${c.name}, telegram_id=${c.telegram_id}`);
+    });
+  }
+
   const seen = new Set();
-  return (data || [])
+  const recipients = (data || [])
     .map((contact) => ({
       name: contact.name || '',
       chatId: String(contact.telegram_id || '').trim(),
     }))
     .filter((recipient) => {
-      if (!recipient.chatId || seen.has(recipient.chatId)) return false;
+      if (!recipient.chatId) {
+        console.warn(`[SOS Telegram] Skipping contact "${recipient.name}" — no telegram_id`);
+        return false;
+      }
+      if (seen.has(recipient.chatId)) {
+        console.warn(`[SOS Telegram] Skipping duplicate chatId: ${recipient.chatId}`);
+        return false;
+      }
       seen.add(recipient.chatId);
       return true;
     });
+
+  return recipients;
 }
 
 export async function sendSosTelegramAlert(alertPayload) {
@@ -220,10 +244,13 @@ export async function sendSosTelegramAlert(alertPayload) {
       recipients.map(async (recipient) => {
         try {
           await sendTelegramMessage(recipient.chatId, message);
-          console.log(`[Telegram] Message sent to ${recipient.chatId}`);
+          console.log(`[Telegram] ✅ Message sent to chatId=${recipient.chatId} (${recipient.name})`);
           return { chatId: recipient.chatId, name: recipient.name };
         } catch (err) {
-          console.log(`[Telegram] Failed for ${recipient.chatId}`);
+          console.error(`[Telegram] ❌ Failed to send to chatId=${recipient.chatId} (${recipient.name})`);
+          console.error('  error.message:', err?.message);
+          console.error('  error.code:', err?.code);
+          console.error('  error.stack:', err?.stack);
           throw err;
         }
       })
@@ -248,7 +275,10 @@ export async function sendSosTelegramAlert(alertPayload) {
       errors,
     };
   } catch (error) {
-    console.error('[SOS Telegram] Delivery failed:', error);
+    console.error('[SOS Telegram] ❌ Delivery failed:');
+    console.error('  error.message:', error?.message);
+    console.error('  error.code:', error?.code);
+    console.error('  error.stack:', error?.stack);
     return {
       alert_id: alertPayload.alert_id,
       user_id: alertPayload.user_id,

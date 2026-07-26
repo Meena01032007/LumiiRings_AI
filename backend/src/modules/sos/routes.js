@@ -28,6 +28,7 @@ const startSchema = z.object({
 
 router.post('/start', async (req, res, next) => {
   try {
+    console.log('[SOS Route] /start request received:', req.body);
     const payload = validate(startSchema, req.body);
     liveTrackingStore.startSession(payload.alert_id, {
       user_id: payload.user_id,
@@ -43,8 +44,10 @@ router.post('/start', async (req, res, next) => {
       created_at: new Date().toISOString(),
     });
 
+    console.log('[SOS Route] /start success:', result);
     return ok(req, res, { session: payload.alert_id, telegram: result });
   } catch (err) {
+    console.error('[SOS Route] ❌ /start error:', err?.message || err, err?.stack);
     return next(err);
   }
 });

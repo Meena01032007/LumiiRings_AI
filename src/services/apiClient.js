@@ -64,6 +64,18 @@ function resolveBaseUrl() {
   }
   lastConfiguredBaseUrl = configuredBaseUrl;
 
+  // ─── PRODUCTION FAST PATH ───────────────────────────────────────────────
+  // If the configured URL is an HTTPS URL (i.e. a deployed/production backend),
+  // bypass ALL LAN-discovery logic entirely and use it directly.
+  if (configuredBaseUrl.startsWith('https://')) {
+    console.log('[API] Production HTTPS URL detected — skipping LAN discovery.');
+    console.log('[API] Using configured base URL:', configuredBaseUrl);
+    resolvedBaseUrlCache = configuredBaseUrl;
+    lastHealthVerifiedTime = Date.now(); // treat as already verified
+    return resolvedBaseUrlCache;
+  }
+  // ─────────────────────────────────────────────────────────────────────────
+
   const hostUri = getMetroHostUri();
   const isLocalOrLan =
     configuredBaseUrl.includes('localhost') ||
@@ -168,6 +180,14 @@ async function discoverAndVerifyActiveLanIp() {
 }
 
 async function ensureBackendReachable(currentBaseUrl) {
+  // ─── PRODUCTION FAST PATH ───────────────────────────────────────────────
+  // For HTTPS production URLs, never run LAN discovery. Trust the URL.
+  if (currentBaseUrl.startsWith('https://')) {
+    lastHealthVerifiedTime = Date.now();
+    return currentBaseUrl;
+  }
+  // ─────────────────────────────────────────────────────────────────────────
+
   // If verified within the last 15 seconds, skip pre-flight check for performance
   if (Date.now() - lastHealthVerifiedTime < 15000 && resolvedBaseUrlCache) {
     return resolvedBaseUrlCache;
@@ -187,7 +207,7 @@ async function ensureBackendReachable(currentBaseUrl) {
       return currentBaseUrl;
     }
   } catch (err) {
-    // Current cache/base URL unreachable — initiate auto-discovery
+    // Current cache/base URL unreachable — initiate auto-discovery (LAN only)
   }
 
   // Trigger LAN host auto-discovery across candidate adapters
@@ -236,32 +256,61 @@ async function request(path, options = {}) {
     try {
       if (attempt > 0) {
         await new Promise((res) => setTimeout(res, Math.min(1000 * Math.pow(2, attempt - 1), 3000)));
-      } else {
-        console.log('[API Debug] Current API Base URL:', baseUrl);
-        console.log('[API Debug] HTTP Method:', method);
-        console.log('[API Debug] Endpoint:', path);
-        console.log('[API Debug] Request URL:', fullUrl);
-        console.log('[API Debug] Current Device Network State:', currentHostUri);
       }
+
+      // ─── DETAILED PRE-REQUEST DEBUG LOGGING ──────────────────────────────
+      console.log('\n========== [API Request] ==========');
+      console.log('Method:', method);
+      console.log('URL:', fullUrl);
+      console.log('Attempt:', attempt + 1, '/', maxRetries + 1);
+      console.log('Token present:', !!token);
+      console.log('x-internal-key present:', !!APP_CONFIG.INTERNAL_API_KEY);
+      console.log('x-user-id:', currentUserId || '(not set)');
+      if (options.body && !isFormData) {
+        try {
+          console.log('Body:', options.body);
+        } catch (_) {}
+      }
+      console.log('Device Metro URI:', currentHostUri);
+      console.log('===================================\n');
+      // ─────────────────────────────────────────────────────────────────────
 
       response = await fetch(fullUrl, {
         ...options,
         headers,
       });
-      console.log('[API Debug] Response Status:', response.status);
-      console.log('[API Debug] Retry Count:', attempt);
+
+      // ─── DETAILED POST-RESPONSE DEBUG LOGGING ────────────────────────────
+      console.log('\n========== [API Response] ==========');
+      console.log('URL:', fullUrl);
+      console.log('Status:', response.status, response.statusText);
+      console.log('Attempt:', attempt + 1);
+      // Clone body for logging without consuming the stream
+      const cloned = response.clone();
+      cloned.text().then(txt => {
+        console.log('Response body (first 500 chars):', txt.substring(0, 500));
+      }).catch(() => {});
+      console.log('====================================\n');
+      // ─────────────────────────────────────────────────────────────────────
+
       break;
     } catch (error) {
-      console.error('[API Debug] Network Exception:', error?.message || error);
+      console.error('\n========== [API Network Error] ==========');
+      console.error('URL:', fullUrl);
+      console.error('Method:', method);
+      console.error('Error message:', error?.message || error);
+      console.error('Error name:', error?.name);
+      console.error('Stack:', error?.stack);
+      console.error('Attempt:', attempt + 1, '/', maxRetries + 1);
+      console.error('==========================================\n');
       attempt++;
-      console.log('[API Debug] Retry Count:', attempt);
       if (attempt > maxRetries) {
-        // Invalidate cache on persistent failure to force fresh LAN discovery on next request
+        // Invalidate cache on persistent failure to force fresh discovery on next request
         resolvedBaseUrlCache = null;
         lastHealthVerifiedTime = 0;
 
         const exactReason = error?.message?.includes('NoRouteToHostException')
-          ? `java.net.NoRouteToHostException: Host unreachable at ${baseUrl}. Phone and PC must be on the exact same Wi-Fi subnet without AP isolation.`
+          ? `java.net.NoRouteToHostException: Host unreachable at ${baseUrl}.`
           : `fetch failed (${error?.message || 'Connection refused or timeout at ' + baseUrl}).`;
 
         console.error('[API Network Audit] Network request failed completely after retries:', {
@@ -271,15 +320,24 @@ async function request(path, options = {}) {
         });
 
         throw new Error(
-          `Backend server is unreachable (${exactReason}).\n\nCurrent backend:\n${baseUrl}\n\nPlease ensure:\n• Backend is running (node src/index.js)\n• Phone and PC are on the same Wi-Fi network\n• Port 4000 is open across Windows Firewall`
+          `Backend server is unreachable (${exactReason}).\n\nCurrent backend:\n${baseUrl}`
         );
       }
     }
   }
 
-  const data = await response.json().catch(() => ({}));
+  let rawText = '';
+  let data = {};
+  try {
+    rawText = await response.text();
+    data = JSON.parse(rawText);
+  } catch (_) {
+    console.warn('[API] Failed to parse response JSON. Raw text:', rawText.substring(0, 300));
+  }
+
   if (!response.ok || data.success === false) {
-    const message = data?.error?.message ?? `HTTP ${response.status}`;
+    const message = data?.error?.message ?? `HTTP ${response.status}: ${rawText.substring(0, 200)}`;
+    console.error('[API] Request failed:', method, fullUrl, '→', message);
     throw new Error(message);
   }
   return data.data ?? data;
