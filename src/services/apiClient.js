@@ -259,6 +259,7 @@ async function request(path, options = {}) {
       }
 
       // ─── DETAILED PRE-REQUEST DEBUG LOGGING ──────────────────────────────
+      console.log('[API TRACE] Request:', method, fullUrl, options.body && !isFormData ? options.body : '(no body)');
       console.log('\n========== [API Request] ==========');
       console.log('API Base URL:', baseUrl);
       console.log('Full Request URL:', fullUrl);

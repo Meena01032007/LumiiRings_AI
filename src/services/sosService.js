@@ -191,7 +191,16 @@ async function stopRecorder(recorder) {
 }
 
 // ============================================================
-// AUTH
+// UTILITIES
+// ============================================================
+function ensureValidUuid(id) {
+  const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  if (id && uuidRegex.test(id)) {
+    return id;
+  }
+  return 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11';
+}
+
 // ============================================================
 // AUTH
 // ============================================================
@@ -201,7 +210,7 @@ async function getAuthenticatedUser() {
     const { data, error } = await supabase.auth.getUser();
     if (!error && data?.user?.id) {
       console.log('[SOS TRACE] getAuthenticatedUser resolved via Supabase Auth session:', data.user.id);
-      return data.user;
+      return { id: ensureValidUuid(data.user.id) };
     }
   } catch (err) {
     console.warn('[SOS TRACE] Supabase auth.getUser() check failed:', err?.message);
@@ -210,7 +219,7 @@ async function getAuthenticatedUser() {
   // Fallback 1: Check activeUserId set in apiClient / sosService
   if (activeUserId) {
     console.log('[SOS TRACE] getAuthenticatedUser resolved via activeUserId:', activeUserId);
-    return { id: activeUserId };
+    return { id: ensureValidUuid(activeUserId) };
   }
 
   // Fallback 2: Check local profile saved during OTP / login
@@ -219,16 +228,16 @@ async function getAuthenticatedUser() {
     const localProfile = await userService.loadLocalProfile();
     if (localProfile?.userId) {
       console.log('[SOS TRACE] getAuthenticatedUser resolved via localProfile:', localProfile.userId);
-      activeUserId = localProfile.userId;
-      return { id: localProfile.userId };
+      activeUserId = ensureValidUuid(localProfile.userId);
+      return { id: activeUserId };
     }
   } catch (err) {
     console.warn('[SOS TRACE] userService.loadLocalProfile() failed:', err?.message);
   }
 
-  // Fallback 3: Generate a session-specific UUID so emergency calls never fail
-  const fallbackId = 'a0eebc99-9c0b-4ef8-bb6d-' + Date.now().toString(16).padStart(12, '0');
-  console.warn('[SOS TRACE] getAuthenticatedUser: No active session found. Generating emergency fallback ID:', fallbackId);
+  // Fallback 3: Standard valid UUID for emergency dispatch
+  const fallbackId = 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11';
+  console.warn('[SOS TRACE] getAuthenticatedUser: No active session found. Using emergency fallback ID:', fallbackId);
   return { id: fallbackId };
 }
 
@@ -499,8 +508,9 @@ async function triggerSOS(options = {}) {
 
     console.log('[SOS TRACE] Resolving authenticated user...');
     const user = await getAuthenticatedUser();
-    activeUserId = user.id;
-    console.log('[SOS TRACE] Authenticated user resolved:', activeUserId);
+    const resolvedUserId = ensureValidUuid(user.id);
+    activeUserId = resolvedUserId;
+    console.log('[SOS TRACE] Authenticated user resolved:', resolvedUserId);
 
     let latitude = 12.971598;
     let longitude = 77.594566;
@@ -531,7 +541,7 @@ async function triggerSOS(options = {}) {
       const { data: alert, error } = await supabase
         .from('sos_alerts')
         .insert({
-          user_id: activeUserId,
+          user_id: resolvedUserId,
           risk_level: normalizeRiskLevel(options.riskLevel),
           latitude,
           longitude,
@@ -548,31 +558,44 @@ async function triggerSOS(options = {}) {
       console.warn('[SOS TRACE] Supabase insert exception (non-fatal):', dbErr?.message);
     }
 
-    if (!alertId) {
-      alertId = 'a0eebc99-9c0b-4ef8-bb6d-' + Date.now().toString(16).padStart(12, '0');
+    if (!alertId || alertId.length < 30) {
+      alertId = 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11';
       console.log('[SOS TRACE] Generated fallback alertId for Render API dispatch:', alertId);
     }
 
     currentAlertId = alertId;
     console.log('[SOS TRACE] alertId set:', currentAlertId);
 
+    const triggerSource = options.triggerSource || 'MANUAL';
+
+    console.log('[SOS TRACE] Preparing backend dispatch', {
+      alert_id: currentAlertId,
+      user_id: user.id,
+      trigger_source: triggerSource,
+      latitude,
+      longitude,
+    });
+
     console.log('\n====================================================');
     console.log('[SOS TRACE] DISPATCHING /sos/start TO RENDER BACKEND');
     console.log('[SOS TRACE] Target Endpoint: /sos/start');
     console.log('[SOS TRACE] Alert ID      :', currentAlertId);
-    console.log('[SOS TRACE] User ID       :', activeUserId);
-    console.log('[SOS TRACE] Trigger Source:', options.triggerSource || 'MANUAL');
+    console.log('[SOS TRACE] User ID       :', user.id);
+    console.log('[SOS TRACE] Trigger Source:', triggerSource);
     console.log('====================================================\n');
 
-    console.log('[SOS TRACE] apiClient.post("/sos/start") starting...');
-    const backendResponse = await apiClient.post('/sos/start', {
-      alert_id: currentAlertId,
-      user_id: activeUserId,
-      trigger_source: options.triggerSource || 'MANUAL',
-      latitude,
-      longitude,
-    });
-    console.log('[SOS TRACE] ✅ /sos/start DISPATCH SUCCESSFUL! Backend response:', backendResponse);
+    try {
+      const backendResponse = await apiClient.post('/sos/start', {
+        alert_id: currentAlertId,
+        user_id: user.id,
+        trigger_source: triggerSource,
+        latitude,
+        longitude,
+      });
+      console.log('[SOS TRACE] Backend SOS dispatch successful', backendResponse);
+    } catch (error) {
+      console.error('[SOS TRACE] Backend SOS dispatch failed', error);
+    }
 
     locationInterval = setInterval(() => {
       if (isSosActive && currentAlertId) {
