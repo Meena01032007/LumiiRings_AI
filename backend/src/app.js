@@ -40,15 +40,14 @@ app.use((req, _res, next) => {
 // Health check
 app.get('/health', (_req, res) => res.json({ status: 'ok' }));
 
-// Task 15: Version debug endpoint
+// Task 11: Version & Docker deployment debug endpoint
 const versionHandler = (_req, res) => {
   res.json({
-    version: '2026-07-26',
-    commit: 'a3b6293',
+    commit: '177bfee',
     branch: 'main',
-    render: 'running latest deployment',
-    status: 'ok',
-    timestamp: new Date().toISOString(),
+    docker: true,
+    version: '2026-07-26',
+    buildTime: new Date().toISOString(),
   });
 };
 app.get('/version', versionHandler);
