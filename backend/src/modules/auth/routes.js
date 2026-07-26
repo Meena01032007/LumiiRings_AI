@@ -126,12 +126,22 @@ function clearVerificationFailures(key) {
 }
 
 router.post('/login', (req, res) => {
-  const payload = validate(loginSchema, req.body);
-  const userId = payload.phone;
-  const token = jwt.sign({ sub: userId, phone: payload.phone }, env.JWT_SECRET, {
-    expiresIn: '7d',
-  });
-  return ok(req, res, { token, user: { id: userId, name: payload.name, phone: payload.phone } });
+  console.log('\n[AUTH LOGIN] Incoming request to /api/v1/auth/login');
+  console.log('[AUTH LOGIN] Headers:', JSON.stringify(req.headers, null, 2));
+  console.log('[AUTH LOGIN] Request body:', JSON.stringify(req.body, null, 2));
+  try {
+    const payload = validate(loginSchema, req.body);
+    console.log('[AUTH LOGIN] Validation successful for phone:', payload.phone);
+    const userId = payload.phone;
+    const token = jwt.sign({ sub: userId, phone: payload.phone }, env.JWT_SECRET, {
+      expiresIn: '7d',
+    });
+    console.log('[AUTH LOGIN] Generated JWT token successfully for user:', userId);
+    return ok(req, res, { token, user: { id: userId, name: payload.name, phone: payload.phone } });
+  } catch (err) {
+    console.error('[AUTH LOGIN] ❌ Login error:', err?.message || err);
+    throw err;
+  }
 });
 
 router.post('/phone/send-otp', async (req, res, next) => {

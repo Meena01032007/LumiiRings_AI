@@ -28,14 +28,23 @@ const startSchema = z.object({
 
 router.post('/start', async (req, res, next) => {
   try {
-    console.log('[SOS Route] /start request received:', req.body);
+    console.log('\n========== [SOS START REQUEST] ==========');
+    console.log('[SOS START] Headers:', JSON.stringify(req.headers, null, 2));
+    console.log('[SOS START] Request Body:', JSON.stringify(req.body, null, 2));
+    console.log('[SOS START] Authenticated User:', req.user ? JSON.stringify(req.user) : 'ANONYMOUS / INTERNAL_KEY');
+
     const payload = validate(startSchema, req.body);
+    console.log('[SOS START] Validation Result: SUCCESS', payload);
+
     liveTrackingStore.startSession(payload.alert_id, {
       user_id: payload.user_id,
       destination: payload.destination,
     });
 
     const tracking_url = getTrackingUrl(req, payload.alert_id);
+    console.log('[SOS START] Tracking URL created:', tracking_url);
+
+    console.log('[SOS START] Executing Telegram alert dispatch...');
     const result = await sendSosTelegramAlert({
       ...payload,
       event_type: 'STARTED',
@@ -43,11 +52,15 @@ router.post('/start', async (req, res, next) => {
       tracking_url,
       created_at: new Date().toISOString(),
     });
+    console.log('[SOS START] Telegram Alert Result:', JSON.stringify(result, null, 2));
 
-    console.log('[SOS Route] /start success:', result);
-    return ok(req, res, { session: payload.alert_id, telegram: result });
+    const responsePayload = { session: payload.alert_id, telegram: result };
+    console.log('[SOS START] Final Response Payload:', JSON.stringify(responsePayload, null, 2));
+    console.log('=========================================\n');
+
+    return ok(req, res, responsePayload);
   } catch (err) {
-    console.error('[SOS Route] ❌ /start error:', err?.message || err, err?.stack);
+    console.error('[SOS START] ❌ /start error:', err?.message || err, err?.stack);
     return next(err);
   }
 });
