@@ -66,6 +66,15 @@ function detectLocalIPv4() {
  * Updates or adds EXPO_PUBLIC_API_URL inside root .env
  */
 function updateRootEnv(ipAddress) {
+  if (fs.existsSync(envPath)) {
+    const existingContent = fs.readFileSync(envPath, 'utf8');
+    const existingMatch = existingContent.match(/^EXPO_PUBLIC_API_URL=(https:\/\/.*)$/m);
+    if (existingMatch) {
+      console.log(`[DevLauncher] Preserving production API URL: ${existingMatch[1]}`);
+      return existingMatch[1];
+    }
+  }
+
   const apiUrl = `http://${ipAddress}:4000/api/v1`;
   let content = '';
 

@@ -26,7 +26,7 @@ if (!_rawApiUrl || _rawApiUrl.trim() === '') {
 }
 
 /** Trimmed base URL guaranteed to be non-empty */
-const API_BASE_URL = (_rawApiUrl && _rawApiUrl.trim() !== '') ? _rawApiUrl.trim() : 'http://localhost:4000/api/v1';
+const API_BASE_URL = (_rawApiUrl && _rawApiUrl.trim() !== '') ? _rawApiUrl.trim() : 'https://lumiirings-ai.onrender.com/api/v1';
 
 export const APP_CONFIG = {
   /** Backend API base URL — sourced from EXPO_PUBLIC_API_URL in .env */
