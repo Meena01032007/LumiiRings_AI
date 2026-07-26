@@ -160,23 +160,37 @@ class EscalationService {
   //   Ringtone stops (sosService handles that).
   //   Recording + location tracking + Supabase alert start here.
   // -----------------------------------------------------------
+  // -----------------------------------------------------------
+  // STAGE: RECORDING
+  //   Called by sosService after both call attempts are missed.
+  //   Ringtone stops (sosService handles that).
+  //   Recording + location tracking + Supabase alert start here.
+  // -----------------------------------------------------------
   _startRecordingStage() {
-    if (this.state.status === 'RECORDING' || this.state.status === 'IDLE') return;
+    console.log(`[SOS TRACE] EscalationService._startRecordingStage() entered. Current status: "${this.state.status}"`);
+    if (this.state.status === 'RECORDING') {
+      console.log('[SOS TRACE] Already in RECORDING state — ignoring duplicate call');
+      return;
+    }
 
-    console.log('[Escalation] 🎙️ RECORDING stage started');
+    console.log('[SOS TRACE] 🎙️ RECORDING stage started — setting status to RECORDING');
     this._clearTimer();
     this._setState({ status: 'RECORDING', countdownMs: 0 });
 
     const sosService = getSOSService();
     if (!sosService || typeof sosService.triggerSOS !== 'function') {
-      console.error('[Escalation] ❌ sosService.triggerSOS not available');
+      console.error('[SOS TRACE] ❌ sosService.triggerSOS not available');
       this.resolveEmergency();
       return;
     }
 
+    console.log('[SOS TRACE] EscalationService calling sosService.triggerSOS({ triggerSource: "AUTOMATIC" })...');
     sosService.triggerSOS({ triggerSource: 'AUTOMATIC' })
+      .then(alertId => {
+        console.log('[SOS TRACE] ✅ EscalationService: triggerSOS succeeded with alertId:', alertId);
+      })
       .catch((err) => {
-        console.error('[Escalation] ❌ triggerSOS failed:', err.message);
+        console.error('[SOS TRACE] ❌ EscalationService: triggerSOS failed:', err?.message || err, err?.stack);
         this.resolveEmergency();
       });
   }
@@ -186,9 +200,10 @@ class EscalationService {
   //   Full stop. No calls. No recording.
   // -----------------------------------------------------------
   resolveEmergency() {
+    console.log(`[SOS TRACE] resolveEmergency() called from status: "${this.state.status}"`);
     if (this.state.status === 'IDLE') return;
 
-    console.log(`[Escalation] ✅ User marked safe from "${this.state.status}" – resetting to IDLE`);
+    console.log(`[SOS TRACE] ✅ User marked safe from "${this.state.status}" – resetting to IDLE`);
 
     this._clearTimer();
     this._setState({ status: 'IDLE', countdownMs: 0 });
@@ -213,25 +228,25 @@ class EscalationService {
   //   Skip remaining safe-check countdown, go directly to CALLING.
   // -----------------------------------------------------------
   userIndicatedNeedHelp() {
-    console.log('[Escalation] 🆘 User indicated need help');
+    console.log(`[SOS TRACE] 🆘 userIndicatedNeedHelp() called. Current status: "${this.state.status}"`);
     this._clearTimer();
 
     if (this.state.status === 'SAFE_CHECK') {
-      console.log('[Escalation] → CALLING immediately');
+      console.log('[SOS TRACE] → CALLING stage starting immediately');
       this._startCallingStage();
     } else if (this.state.status === 'IDLE') {
       // Manual trigger from dashboard
       this._setState({ status: 'SAFE_CHECK', countdownMs: 0 });
       this._startCallingStage();
     } else if (this.state.status === 'CALLING') {
-      console.log('[Escalation] → Aborting call flow, triggering RECORDING immediately');
+      console.log('[SOS TRACE] → Aborting call flow, triggering RECORDING immediately');
       try {
         const sosService = getSOSService();
         if (sosService && typeof sosService.cancelCallingFlow === 'function') {
           sosService.cancelCallingFlow();
         }
       } catch (e) {
-        console.warn('[Escalation] Failed to cancel calling flow', e);
+        console.warn('[SOS TRACE] Failed to cancel calling flow', e);
       }
       this._startRecordingStage();
     }
@@ -243,20 +258,24 @@ class EscalationService {
 
   /** Called when user answers a verification call (confirmed safe) */
   onCallsAnswered() {
-    console.log('[Escalation] 📞 Calls answered → resolving emergency');
+    console.log('[SOS TRACE] 📞 EscalationService.onCallsAnswered() called → resolving emergency');
     this.resolveEmergency();
   }
 
   /** Called when both verification calls were missed → escalate to RECORDING */
   onCallsFailed() {
-    console.log('[Escalation] 📞 All calls failed → escalating to RECORDING');
-    if (this.state.status === 'CALLING') {
+    console.log(`[SOS TRACE] 📞 EscalationService.onCallsFailed() called. Current status: "${this.state.status}"`);
+    if (this.state.status !== 'IDLE' && this.state.status !== 'RECORDING') {
+      this._startRecordingStage();
+    } else {
+      console.warn(`[SOS TRACE] EscalationService.onCallsFailed() forced recording stage trigger`);
       this._startRecordingStage();
     }
   }
 
   /** Called when the active SOS recording session ends */
   onSOSEnded() {
+    console.log(`[SOS TRACE] EscalationService.onSOSEnded() called. Current status: "${this.state.status}"`);
     if (this.state.status !== 'RECORDING') return;
 
     console.log('[Escalation] SOS ended – returning to IDLE');

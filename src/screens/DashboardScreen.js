@@ -381,18 +381,26 @@ export default function DashboardScreen({ navigation }) {
 
   // ── SOS Handlers ──
   const handleSOSPress = async () => {
-    if (sosLoading) return;
+    console.log('\n====================================================');
+    console.log('[SOS TRACE] User pressed Manual SOS button on Dashboard');
+    console.log('====================================================\n');
+    if (sosLoading) {
+      console.warn('[SOS TRACE] handleSOSPress ignored: sosLoading is true');
+      return;
+    }
     setSosLoading(true);
 
     try {
-      await sosService.triggerSOS();
+      console.log('[SOS TRACE] Invoking sosService.triggerSOS({ triggerSource: "MANUAL" })...');
+      await sosService.triggerSOS({ triggerSource: "MANUAL" });
 
       // ONLY mark active after success
       setSosActive(true);
 
+      console.log('[SOS TRACE] ✅ Manual SOS trigger successfully completed!');
       Alert.alert("SOS Sent", "Your emergency alert has been activated.");
     } catch (err) {
-      console.error("[Dashboard] SOS trigger failed:", err);
+      console.error("[SOS TRACE] ❌ SOS trigger failed:", err?.message || err, err?.stack);
 
       // rollback UI state
       setSosActive(false);

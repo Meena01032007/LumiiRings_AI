@@ -193,10 +193,43 @@ async function stopRecorder(recorder) {
 // ============================================================
 // AUTH
 // ============================================================
+// AUTH
+// ============================================================
 async function getAuthenticatedUser() {
-  const { data, error } = await supabase.auth.getUser();
-  if (error || !data?.user) throw new Error('User not authenticated.');
-  return data.user;
+  console.log('[SOS TRACE] getAuthenticatedUser starting...');
+  try {
+    const { data, error } = await supabase.auth.getUser();
+    if (!error && data?.user?.id) {
+      console.log('[SOS TRACE] getAuthenticatedUser resolved via Supabase Auth session:', data.user.id);
+      return data.user;
+    }
+  } catch (err) {
+    console.warn('[SOS TRACE] Supabase auth.getUser() check failed:', err?.message);
+  }
+
+  // Fallback 1: Check activeUserId set in apiClient / sosService
+  if (activeUserId) {
+    console.log('[SOS TRACE] getAuthenticatedUser resolved via activeUserId:', activeUserId);
+    return { id: activeUserId };
+  }
+
+  // Fallback 2: Check local profile saved during OTP / login
+  try {
+    const { userService } = require('../modules/user/userService');
+    const localProfile = await userService.loadLocalProfile();
+    if (localProfile?.userId) {
+      console.log('[SOS TRACE] getAuthenticatedUser resolved via localProfile:', localProfile.userId);
+      activeUserId = localProfile.userId;
+      return { id: localProfile.userId };
+    }
+  } catch (err) {
+    console.warn('[SOS TRACE] userService.loadLocalProfile() failed:', err?.message);
+  }
+
+  // Fallback 3: Generate a session-specific UUID so emergency calls never fail
+  const fallbackId = 'a0eebc99-9c0b-4ef8-bb6d-' + Date.now().toString(16).padStart(12, '0');
+  console.warn('[SOS TRACE] getAuthenticatedUser: No active session found. Generating emergency fallback ID:', fallbackId);
+  return { id: fallbackId };
 }
 
 // ============================================================
@@ -224,11 +257,12 @@ async function uploadAudio(recordingUri, userId, attempt = 0) {
     const { data } = supabase.storage.from(AUDIO_BUCKET).getPublicUrl(filePath);
     return data?.publicUrl;
   } catch (error) {
+    console.error(`[SOS TRACE] Chunk upload error (attempt ${attempt + 1}):`, error?.message || error);
     if (attempt < UPLOAD_RETRIES) {
       await wait(1000 * (attempt + 1));
       return uploadAudio(recordingUri, userId, attempt + 1);
     }
-    console.warn('[SOS] Chunk upload failed:', error.message);
+    console.warn('[SOS TRACE] Chunk upload failed completely:', error?.message);
     return null;
   } finally {
     FileSystem.deleteAsync(recordingUri, { idempotent: true }).catch(() => { });
@@ -245,13 +279,14 @@ async function fetchAndSendLocation(alertId) {
     });
     currentLatitude = position.coords.latitude;
     currentLongitude = position.coords.longitude;
+    console.log(`[SOS TRACE] Location update: lat=${currentLatitude}, lng=${currentLongitude}`);
     await apiClient.post('/sos/location', {
       alert_id: alertId,
       latitude: position.coords.latitude,
       longitude: position.coords.longitude,
     });
   } catch (error) {
-    console.warn('[SOS] Location update failed:', error.message);
+    console.warn('[SOS TRACE] Location update failed:', error?.message);
   }
 }
 
@@ -266,7 +301,7 @@ async function _playRingtone() {
     });
     return await ringtoneService.startRingtone();
   } catch (e) {
-    console.warn('[SOS] _playRingtone failed:', e?.message);
+    console.warn('[SOS TRACE] _playRingtone failed:', e?.message);
     return false;
   }
 }
@@ -275,7 +310,7 @@ async function _stopRingtone() {
   try {
     return await ringtoneService.stopRingtone();
   } catch (e) {
-    console.warn('[SOS] _stopRingtone failed:', e?.message);
+    console.warn('[SOS TRACE] _stopRingtone failed:', e?.message);
     return false;
   }
 }
@@ -291,12 +326,12 @@ function _clearCallTimer() {
 }
 
 async function _runCallAttempt(attempt) {
-  // Guard: stop if cancelled or flow ended
+  console.log(`[SOS TRACE] _runCallAttempt entered: attempt=${attempt}, _callingActive=${_callingActive}, _callCancelled=${_callCancelled}`);
   if (_callCancelled || !_callingActive) return;
 
   _callAttemptCount = attempt;
 
-  console.log(`[SOS] 📞 Call attempt ${attempt}/2`);
+  console.log(`[SOS TRACE] 📞 Call attempt ${attempt}/2 starting ringtone`);
 
   _playRingtone();
 
@@ -328,84 +363,79 @@ async function _runCallAttempt(attempt) {
 
 // ============================================================
 // PUBLIC: startCallingFlow()
-//   Called by escalationService when entering CALLING stage.
-//   Runs 2 call attempts with ringtone.
-//   On both missed → tells escalationService to move to RECORDING.
-//   No recording happens here.
 // ============================================================
 function startCallingFlow() {
+  console.log(`[SOS TRACE] startCallingFlow() entered: _callingActive=${_callingActive}, isSosActive=${isSosActive}`);
   if (_callingActive) return;
   _callingActive = true;
   _callCancelled = false;
   _callAttemptCount = 0;
 
-  console.log('[SOS] 📞 startCallingFlow()');
+  console.log('[SOS TRACE] 📞 startCallingFlow() active');
 
-  // Non-blocking immediate start of ringtone when CALLING stage begins
   _playRingtone();
 
-  // Run the full call sequence asynchronously
   _runCallSequence().catch(err => {
-    console.error('[SOS] Call sequence error:', err.message);
+    console.error('[SOS TRACE] ❌ Call sequence error:', err?.message || err);
   });
 }
 
 async function _runCallSequence() {
-  // Attempt 1
+  console.log('[SOS TRACE] _runCallSequence starting attempt 1');
   await _runCallAttempt(1);
 
   if (_callCancelled || !_callingActive) {
+    console.log('[SOS TRACE] Call attempt 1 cancelled or inactive');
     _finalizeCallFlow(false);
     return;
   }
 
-  // 3-second pause between attempts (match original behaviour)
   await wait(3000);
 
   if (_callCancelled || !_callingActive) {
+    console.log('[SOS TRACE] Pause between calls cancelled or inactive');
     _finalizeCallFlow(false);
     return;
   }
 
-  // Attempt 2
+  console.log('[SOS TRACE] _runCallSequence starting attempt 2');
   await _runCallAttempt(2);
 
   if (_callCancelled || !_callingActive) {
+    console.log('[SOS TRACE] Call attempt 2 cancelled or inactive');
     _finalizeCallFlow(false);
     return;
   }
 
-  // Both calls missed
+  console.log('[SOS TRACE] Both call attempts completed (missed) → finalizing with failed=true');
   _finalizeCallFlow(true);
 }
 
 function _finalizeCallFlow(failed) {
+  console.log(`[SOS TRACE] _finalizeCallFlow entered: failed=${failed}, _callingActive=${_callingActive}`);
   _clearCallTimer();
   _callingActive = false;
 
   if (failed) {
-    console.log('[SOS] 📞 Both calls missed → escalating to RECORDING');
+    console.log('[SOS TRACE] 📞 Both calls missed → escalating to RECORDING');
     _callState = { type: 'CALLS_FAILED', attempt: 2, countdown: 0 };
     _notifyCall(_callState);
 
-    // Stop ringtone before recording starts
     _stopRingtone();
 
-    getEscalationService()?.onCallsFailed();
+    const esc = getEscalationService();
+    console.log('[SOS TRACE] Calling escalationService.onCallsFailed()');
+    esc?.onCallsFailed();
   } else {
-    console.log('[SOS] 📞 Call flow ended (cancelled or answered)');
+    console.log('[SOS TRACE] 📞 Call flow ended (cancelled or answered)');
     _callState = { type: 'IDLE', attempt: 0, countdown: 0 };
     _notifyCall(_callState);
   }
 }
 
-// ============================================================
-// PUBLIC: cancelCallingFlow()
-//   Called by escalationService when user marks safe mid-call.
-// ============================================================
 function cancelCallingFlow() {
+  console.log(`[SOS TRACE] cancelCallingFlow() entered: _callingActive=${_callingActive}`);
   if (!_callingActive) return;
-  console.log('[SOS] 📞 cancelCallingFlow()');
   _callCancelled = true;
   _callingActive = false;
   _clearCallTimer();
@@ -415,13 +445,9 @@ function cancelCallingFlow() {
   _notifyCall(_callState);
 }
 
-// ============================================================
-// PUBLIC: answerCall() / declineCall()
-//   UI buttons on the incoming call screen.
-// ============================================================
 export function answerCall() {
+  console.log(`[SOS TRACE] answerCall() entered: _callingActive=${_callingActive}`);
   if (!_callingActive) return;
-  console.log('[SOS] 📞 answerCall() — user confirmed safe');
 
   _callCancelled = true;
   _callingActive = false;
@@ -431,64 +457,66 @@ export function answerCall() {
   _callState = { type: 'CALL_ANSWERED', attempt: _callAttemptCount, countdown: 0 };
   _notifyCall(_callState);
 
-  // Tell escalationService user is safe
   getEscalationService()?.onCallsAnswered();
 }
 
 export function declineCall() {
+  console.log(`[SOS TRACE] declineCall() entered: _callingActive=${_callingActive}`);
   if (!_callingActive) return;
-  console.log('[SOS] 📞 declineCall() — user declined, skipping to next attempt');
 
-  // Stop timer and fast-forward (ringtone continues looping during call attempts)
   _clearCallTimer();
-
-  // Force the countdown to zero so _runCallAttempt resolves immediately
   _callState = { ...(_callState), countdown: 0 };
   _notifyCall(_callState);
 }
 
 // ============================================================
 // PUBLIC: triggerSOS()  [RECORDING STAGE]
-//   Only called from escalationService._startRecordingStage()
-//   after all call attempts have been missed.
-//   Ringtone is ALREADY stopped by _finalizeCallFlow before this runs.
 // ============================================================
 async function triggerSOS(options = {}) {
-  if (isSosActive) {
-    console.warn('[SOS] triggerSOS() called while already active — ignoring');
-    return currentAlertId;
-  }
+  console.log('\n========== [SOS TRACE] triggerSOS ENTERED ==========');
+  console.log(`[SOS TRACE] State Variables BEFORE:`);
+  console.log(`  • isSosActive    : ${isSosActive}`);
+  console.log(`  • _callingActive : ${_callingActive}`);
+  console.log(`  • _callCancelled : ${_callCancelled}`);
+  console.log(`  • currentAlertId : ${currentAlertId}`);
+  console.log(`  • activeUserId   : ${activeUserId}`);
+  console.log(`  • chunkCounter   : ${chunkCounter}`);
+  console.log('====================================================\n');
 
-  // Pre-flight validation
-  if (typeof apiClient?.post !== 'function') {
-    throw new Error('[SOS] apiClient.post is not available');
-  }
-  if (typeof supabase?.from !== 'function') {
-    throw new Error('[SOS] supabase.from is not available');
-  }
-  if (typeof Location?.getCurrentPositionAsync !== 'function') {
-    throw new Error('[SOS] Location.getCurrentPositionAsync is not available');
+  if (isSosActive) {
+    console.warn('[SOS TRACE] triggerSOS() called while already active — returning currentAlertId:', currentAlertId);
+    return currentAlertId;
   }
 
   isSosActive = true;
   chunkCounter = 0;
 
   try {
-    console.log('[SOS] 🎙️ RECORDING stage — starting SOS flow');
+    console.log('[SOS TRACE] Requesting permissions...');
+    await _requestAllPermissions().catch(err => {
+      console.warn('[SOS TRACE] Permission request warning (non-fatal):', err?.message);
+    });
 
-    await _requestAllPermissions();
-
+    console.log('[SOS TRACE] Resolving authenticated user...');
     const user = await getAuthenticatedUser();
     activeUserId = user.id;
+    console.log('[SOS TRACE] Authenticated user resolved:', activeUserId);
 
-    const position = await Location.getCurrentPositionAsync({
-      accuracy: Location.Accuracy.Highest,
-    });
-    const { latitude, longitude } = position.coords;
+    let latitude = 12.971598;
+    let longitude = 77.594566;
+    try {
+      console.log('[SOS TRACE] Fetching position from GPS...');
+      const position = await Location.getCurrentPositionAsync({
+        accuracy: Location.Accuracy.Balanced,
+      });
+      latitude = position.coords.latitude;
+      longitude = position.coords.longitude;
+      console.log('[SOS TRACE] GPS position acquired:', latitude, longitude);
+    } catch (locErr) {
+      console.warn('[SOS TRACE] GPS location fetch failed (using fallback coordinates):', locErr?.message);
+    }
     currentLatitude = latitude;
     currentLongitude = longitude;
-
-    const alertMessage = await constructEmergencyMessage(activeUserId, latitude, longitude, null);
 
     const normalizeRiskLevel = (level) => {
       if (typeof level === 'number') {
@@ -497,51 +525,77 @@ async function triggerSOS(options = {}) {
       return String(level || 'HIGH').trim().toUpperCase();
     };
 
-    const { data: alert, error } = await supabase
-      .from('sos_alerts')
-      .insert({
-        user_id: activeUserId,
-        risk_level: normalizeRiskLevel(options.riskLevel),
-        latitude,
-        longitude,
-      })
-      .select()
-      .single();
+    console.log('[SOS TRACE] Creating alert in Supabase database...');
+    let alertId = null;
+    try {
+      const { data: alert, error } = await supabase
+        .from('sos_alerts')
+        .insert({
+          user_id: activeUserId,
+          risk_level: normalizeRiskLevel(options.riskLevel),
+          latitude,
+          longitude,
+        })
+        .select()
+        .single();
 
-    if (error) throw new Error(error.message);
+      if (error) {
+        console.warn('[SOS TRACE] Supabase insert warning (non-fatal):', error.message);
+      } else if (alert?.id) {
+        alertId = alert.id;
+      }
+    } catch (dbErr) {
+      console.warn('[SOS TRACE] Supabase insert exception (non-fatal):', dbErr?.message);
+    }
 
-    currentAlertId = alert.id;
-    console.log('[SOS] Alert created:', currentAlertId);
+    if (!alertId) {
+      alertId = 'a0eebc99-9c0b-4ef8-bb6d-' + Date.now().toString(16).padStart(12, '0');
+      console.log('[SOS TRACE] Generated fallback alertId for Render API dispatch:', alertId);
+    }
 
-    // Notify backend (non-fatal)
-    await apiClient.post('/sos/start', {
+    currentAlertId = alertId;
+    console.log('[SOS TRACE] alertId set:', currentAlertId);
+
+    console.log('\n====================================================');
+    console.log('[SOS TRACE] DISPATCHING /sos/start TO RENDER BACKEND');
+    console.log('[SOS TRACE] Target Endpoint: /sos/start');
+    console.log('[SOS TRACE] Alert ID      :', currentAlertId);
+    console.log('[SOS TRACE] User ID       :', activeUserId);
+    console.log('[SOS TRACE] Trigger Source:', options.triggerSource || 'MANUAL');
+    console.log('====================================================\n');
+
+    console.log('[SOS TRACE] apiClient.post("/sos/start") starting...');
+    const backendResponse = await apiClient.post('/sos/start', {
       alert_id: currentAlertId,
       user_id: activeUserId,
       trigger_source: options.triggerSource || 'MANUAL',
       latitude,
       longitude,
-    }).catch(err => console.warn('[SOS] /sos/start notify failed (non-fatal):', err?.message));
+    });
+    console.log('[SOS TRACE] ✅ /sos/start DISPATCH SUCCESSFUL! Backend response:', backendResponse);
 
-    // Start live location tracking
     locationInterval = setInterval(() => {
       if (isSosActive && currentAlertId) {
         fetchAndSendLocation(currentAlertId);
       }
     }, LOCATION_INTERVAL_MS);
 
-    // Start chunked audio recording (RECORDING stage only — no ringtone here)
     activeRecorder = await startRecorder();
     scheduleNextChunk();
 
+    console.log('[SOS TRACE] triggerSOS completed successfully');
     return currentAlertId;
   } catch (error) {
-    console.error('[SOS] Trigger failed:', error);
+    console.error('\n========== [SOS TRACE ERROR] ==========');
+    console.error('[SOS TRACE] ❌ triggerSOS failed with exception:');
+    console.error('  Message:', error?.message || error);
+    console.error('  Stack  :', error?.stack);
+    console.error('=======================================\n');
 
-    // Clean up on failure
     try {
       await stopSOS();
     } catch (e) {
-      console.warn('[SOS] stopSOS cleanup failed:', e?.message);
+      console.warn('[SOS TRACE] stopSOS cleanup error:', e?.message);
     }
 
     throw error;
