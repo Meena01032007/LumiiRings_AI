@@ -260,18 +260,16 @@ async function request(path, options = {}) {
 
       // ─── DETAILED PRE-REQUEST DEBUG LOGGING ──────────────────────────────
       console.log('\n========== [API Request] ==========');
-      console.log('Method:', method);
-      console.log('URL:', fullUrl);
-      console.log('Attempt:', attempt + 1, '/', maxRetries + 1);
-      console.log('Token present:', !!token);
-      console.log('x-internal-key present:', !!APP_CONFIG.INTERNAL_API_KEY);
-      console.log('x-user-id:', currentUserId || '(not set)');
+      console.log('API Base URL:', baseUrl);
+      console.log('Full Request URL:', fullUrl);
+      console.log('HTTP Method:', method);
+      console.log('Request Headers:', JSON.stringify(headers, null, 2));
       if (options.body && !isFormData) {
         try {
-          console.log('Body:', options.body);
+          console.log('Request Body:', options.body);
         } catch (_) {}
       }
-      console.log('Device Metro URI:', currentHostUri);
+      console.log('Attempt:', attempt + 1, '/', maxRetries + 1);
       console.log('===================================\n');
       // ─────────────────────────────────────────────────────────────────────
 
@@ -281,14 +279,19 @@ async function request(path, options = {}) {
       });
 
       // ─── DETAILED POST-RESPONSE DEBUG LOGGING ────────────────────────────
+      const resHeaderObj = {};
+      try {
+        response.headers.forEach((val, key) => { resHeaderObj[key] = val; });
+      } catch (_) {}
+
       console.log('\n========== [API Response] ==========');
       console.log('URL:', fullUrl);
-      console.log('Status:', response.status, response.statusText);
-      console.log('Attempt:', attempt + 1);
+      console.log('HTTP Status:', response.status, response.statusText);
+      console.log('Response Headers:', JSON.stringify(resHeaderObj, null, 2));
       // Clone body for logging without consuming the stream
       const cloned = response.clone();
       cloned.text().then(txt => {
-        console.log('Response body (first 500 chars):', txt.substring(0, 500));
+        console.log('Response Body:', txt.substring(0, 1000));
       }).catch(() => {});
       console.log('====================================\n');
       // ─────────────────────────────────────────────────────────────────────
